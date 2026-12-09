@@ -670,24 +670,26 @@ export async function deliverLocalMediaToFlow(opts: {
     }
 
     if (dlRes.ok && !dlRes.attached) {
-      // Encontrou o download e o editor do Flow, enviou eventos mas não confirmou prévia visual: avisa de forma transparente
+      // Encontrou o download e tentou injetar, mas o Flow não confirmou miniatura: informa de forma transparente sem fingir sucesso
       return {
-        ok: true,
-        attachedInFlow: true,
+        ok: false,
+        attachedInFlow: false,
         fileName: dlRes.fileName,
         flowUrl: dlRes.url,
-        summary: dlRes.message || `Tentei anexar "${dlRes.fileName || 'imagem'}" no Google Flow (se a miniatura não aparecer, pressione Cmd+V / Ctrl+V no editor).`,
+        summary:
+          dlRes.message ||
+          `Tentei anexar "${dlRes.fileName || 'imagem'}" no Google Flow, mas a miniatura não apareceu. Confira se está em Novo projeto / Frames e tente de novo.`,
       };
     }
 
-    if (dlRes.uploadRejectedByFlow || dlRes.invalidImage) {
+    if (dlRes.uploadRejectedByFlow || dlRes.invalidImage || (!dlRes.ok && !dlRes.fileAccessBlocked && !dlRes.noDownloads && dlRes.error)) {
       return {
         ok: false,
         fileName: dlRes.fileName,
         flowUrl: dlRes.url,
         summary:
           dlRes.error ||
-          'O Google Flow recusou essa imagem ("Image upload failed"). Tente selecionar outra foto ou mudar no Flow para Frames/Ingredientes.',
+          'Não foi possível anexar essa imagem no Google Flow agora. Confira se a aba do Flow está aberta em Novo projeto.',
       };
     }
 

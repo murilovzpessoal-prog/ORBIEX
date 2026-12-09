@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.6.4';
+export const LATEST_COPILOT_VERSION = '2.6.5';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -778,7 +778,7 @@ export function copilotAttachImage(payload: {
   preferFlow?: boolean;
   openFlowIfMissing?: boolean;
 }): Promise<CopilotResult> {
-  return sendCopilotCommand('FETCH_AND_ATTACH_IMAGE', payload, 11000);
+  return sendCopilotCommand('FETCH_AND_ATTACH_IMAGE', payload, 22000);
 }
 
 export function copilotListRecentDownloads(): Promise<CopilotResult> {
@@ -790,7 +790,7 @@ export function copilotAttachLatestDownload(payload?: {
   index?: number;
   openFlowIfMissing?: boolean;
 }): Promise<CopilotResult> {
-  return sendCopilotCommand('ATTACH_LATEST_DOWNLOAD', payload || {}, 12000);
+  return sendCopilotCommand('ATTACH_LATEST_DOWNLOAD', payload || {}, 22000);
 }
 
 /**

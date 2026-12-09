@@ -452,13 +452,27 @@ export function shouldBlockUnrequestedNewProjectClick(utteranceText?: string, op
 }
 
 /**
- * Impede anexar foto local sozinho quando o usuário não mencionou foto/imagem/galeria/download/produto.
+ * Impede anexar foto local sozinho APENAS quando o usuário literalmente pediu só para abrir o Flow ou clicar em Novo projeto.
  */
 export function shouldBlockUnrequestedLocalAttach(utteranceText?: string): boolean {
   const n = normalizeWorkflowText(utteranceText || '');
   if (!n) return false;
   if (hasExplicitVideoAutopilotTrigger(n)) return false;
-  return !/\b(imagem|imagens|foto|fotos|galeria|print|baixad\w*|download\w*|arquivo|produto|anex\w*|jog\w*|coloc\w*|envi\w*|manda\w*|sobe|subir)\b/.test(n);
+  const hasUploadIntent =
+    /\b(imagem|imagens|foto|fotos|galeria|print|baixad\w*|download\w*|arquivo|produto|anex\w*|jog\w*|coloc\w*|envi\w*|manda\w*|sobe|subir|puxa\w*|bota\w*|carreg\w*|adicion\w*|usa\w*|ultim\w*|penultim\w*|segund\w*|upload)\b/.test(
+      n
+    );
+  if (hasUploadIntent) return false;
+  return /\b(abre|abrir|vai|entra|volta|retorna|novo projeto|criar projeto)\b/.test(n);
+}
+
+function resolveAbsoluteImageUrl(rawUrl: string): string {
+  const u = String(rawUrl || '').trim();
+  if (!u || /^https?:\/\/|^data:/i.test(u)) return u;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return u.startsWith('/') ? `${window.location.origin}${u}` : `${window.location.origin}/${u}`;
+  }
+  return u;
 }
 
 async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; needsUpdate?: boolean; url?: string }> {
@@ -476,7 +490,7 @@ async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; n
     };
   }
 
-  const deadline = Date.now() + 4500;
+  const deadline = Date.now() + 2800;
   let clickedNew = false;
   let lastUrl = openRes.url || GOOGLE_FLOW_URL;
 
@@ -585,8 +599,9 @@ export async function runVideoPromptsInFlow(opts: {
     if (shouldAttachImage && product?.image && !alreadyHasFreshImageOnScene0) {
       opts.onStatus?.(`Anexando produto no Flow (cena ${i + 1}/${prompts.length})...`);
       const fileName = buildSafeProductFilename(product.name);
+      const resolvedImg = resolveAbsoluteImageUrl(product.image);
       const attachRes = await copilotAttachImage({
-        imageUrl: product.image,
+        imageUrl: resolvedImg,
         fileName,
         promptFieldHint: 'prompt',
         preferFlow: true,
@@ -692,8 +707,9 @@ export async function runStartVideoWorkflow(opts: {
   }
 
   opts.onStatus?.(`Entregando foto de "${product.name}" no Flow...`);
+  const resolvedProductImg = resolveAbsoluteImageUrl(product.image);
   const attachRes = await copilotAttachImage({
-    imageUrl: product.image,
+    imageUrl: resolvedProductImg,
     fileName,
     promptFieldHint: 'prompt',
     preferFlow: true,

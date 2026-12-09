@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V264__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V265__) return;
+  window.__ORBIEX_COPILOT_AGENT_V265__ = true;
   window.__ORBIEX_COPILOT_AGENT_V264__ = true;
   window.__ORBIEX_COPILOT_AGENT_V263__ = true;
   window.__ORBIEX_COPILOT_AGENT_V262__ = true;
@@ -1121,16 +1122,22 @@
     inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
+  function getRefBox(el) {
+    const r = el?.getBoundingClientRect?.();
+    if (r && (r.width > 0 || r.height > 0 || r.top > 0 || r.left > 0)) return r;
+    return el?.parentElement?.getBoundingClientRect?.() || null;
+  }
+
   function findBestSingleFileInput(fileInputs, editable) {
-    if (!fileInputs.length) return null;
-    if (!editable) return fileInputs.length === 1 ? fileInputs[0] : null;
-    // Escopo estrito (profundidade <= 3): somente input[type="file"] realmente dentro da barra do chat, NUNCA em drawers/topo da página
-    const editableAncestors = getDeepAncestors(editable, 3);
+    if (!fileInputs.length) return { primary: null, hiddenPortal: null };
+    if (!editable) return { primary: fileInputs.length === 1 ? fileInputs[0] : null, hiddenPortal: null };
+    // Procura até depth <= 6 no compositor (Angular/Material wrapper)
+    const editableAncestors = getDeepAncestors(editable, 6);
     const depthMap = new Map(editableAncestors.map((p, idx) => [p, idx]));
     let best = null;
     let bestDepth = 999;
     for (const inputEl of fileInputs) {
-      const inpAncs = getDeepAncestors(inputEl, 3);
+      const inpAncs = getDeepAncestors(inputEl, 6);
       for (const p of inpAncs) {
         if (depthMap.has(p)) {
           const d = depthMap.get(p);
@@ -1142,7 +1149,27 @@
         }
       }
     }
-    return best;
+    if (best) return { primary: best, hiddenPortal: null };
+
+    const vh = Math.max(1, window.innerHeight);
+    const edBox = getRefBox(editable);
+    const lower = fileInputs.find((fi) => {
+      const box = getRefBox(fi);
+      if (!box) return false;
+      if (box.top >= vh * 0.4) return true;
+      return Boolean(edBox && Math.abs(box.top - edBox.top) <= 180 && box.top >= vh * 0.28);
+    });
+    if (lower) return { primary: lower, hiddenPortal: null };
+
+    // Nunca pega input visível do topo/menu lateral (ex: avatar/busca); só portal oculto 0x0 no body/overlay
+    const hiddenPortal =
+      fileInputs.length <= 2
+        ? fileInputs.find((fi) => {
+            const box = getRefBox(fi);
+            return !box || (box.width <= 2 && box.height <= 2 && box.top <= 2);
+          }) || null
+        : null;
+    return { primary: null, hiddenPortal };
   }
 
   /**
@@ -1239,7 +1266,7 @@
         return !accept || accept.includes('image') || accept.includes('*');
       });
 
-      const bestInput = findBestSingleFileInput(fileInputs, editable);
+      const { primary: bestInput, hiddenPortal: hiddenPortalInput } = findBestSingleFileInput(fileInputs, editable);
 
       // Caminho 1 (input[type="file"] dentro do próprio chat): só encerra aqui se a UI do chat realmente confirmar subida!
       if (bestInput) {
@@ -1277,7 +1304,7 @@
         }
       }
 
-      // Caminho 2 (Drag & Drop direto NO CHAT do Google Flow — 1 único elemento, NUNCA em button/dropdown e NUNCA loop em ancestrais!)
+      // Caminho 2 (Drag & Drop direto NO CHAT do Google Flow — tenta container externo se existir antes de editable ou fallback neles)
       const scopedList = composerRoot ? collectElements(composerRoot) : all;
       const explicitDropZone = scopedList.find((el) => {
         const tag = (el.tagName || '').toLowerCase();
@@ -1286,10 +1313,12 @@
         if (/dropdown|backdrop/i.test(meta)) return false;
         return /\b(drop[-_]?zone|drop[-_]?area|drop[-_]?target|file[-_]?drop|dropzone|droparea)\b/i.test(meta);
       });
-      const dropTarget = editable || explicitDropZone || document.querySelector('main') || document.body;
+      const outerComposer =
+        editableAncs[Math.min(3, editableAncs.length - 1)] || composerRoot || document.querySelector('main');
+      const dropTargets = [explicitDropZone, editable, outerComposer !== editable ? outerComposer : null].filter(Boolean);
 
       let didDrop = false;
-      if (dropTarget) {
+      for (const dropTarget of dropTargets) {
         try {
           if (editable) {
             simulateRealClick(editable);
@@ -1309,7 +1338,7 @@
             );
           }
           didDrop = true;
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1300);
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1000);
           if (outcome === 'error_toast') {
             return {
               ok: false,
@@ -1331,7 +1360,7 @@
             };
           }
         } catch {
-          /* segue para Paste no chat */
+          /* segue para o próximo alvo se o anterior não confirmou sinal */
         }
       }
 
@@ -1372,6 +1401,114 @@
               method: 'paste',
               fileName: file.name,
               message: 'Imagem colada 1 única vez no chat do Google Flow.',
+            };
+          }
+        } catch {
+          /* segue */
+        }
+      }
+
+      // Caminho 4: se Flow estiver em "Texto para vídeo", solta no slot de frame visível ou troca para "Frames"/"Ingredientes" 1 vez
+      const vhNow = Math.max(1, window.innerHeight);
+      const frameSlot = all.find((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.top < vhNow * 0.4) return false;
+        const lbl = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.innerText || ''}`);
+        return /\b(primeiro quadro|start frame|add start frame|adicionar imagem|add image|add frame|add_photo_alternate)\b/.test(
+          lbl
+        );
+      });
+      if (frameSlot) {
+        try {
+          const dtSlot = new DataTransfer();
+          dtSlot.items.add(file);
+          for (const evType of ['dragenter', 'dragover', 'drop']) {
+            frameSlot.dispatchEvent(
+              new DragEvent(evType, { bubbles: true, cancelable: true, composed: true, dataTransfer: dtSlot })
+            );
+          }
+          if ((await waitForAttachmentIncrease(beforeCount, composerRoot, 1000)) === true) {
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'frame_slot_drop',
+              fileName: file.name,
+              message: 'Imagem enviada 1 única vez no slot de frame do Google Flow.',
+            };
+          }
+        } catch {
+          /* segue */
+        }
+      }
+
+      const modeSwitchBtn = all.find((el) => {
+        const tag = (el.tagName || '').toLowerCase();
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        if (tag !== 'button' && role !== 'tab' && role !== 'combobox') return false;
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.top < vhNow * 0.4) return false;
+        const txt = norm(`${el.innerText || el.textContent || ''} ${el.getAttribute('aria-label') || ''}`);
+        return /\b(frames|frames para video|frames to video|imagem para video|image to video|ingredientes|ingredients)\b/.test(
+          txt
+        );
+      });
+      if (modeSwitchBtn) {
+        try {
+          simulateRealClick(modeSwitchBtn);
+          await new Promise((r) => setTimeout(r, 380));
+          const allAfter = collectElements(document);
+          const afterInputs = allAfter.filter((el) => {
+            if ((el.tagName || '').toLowerCase() !== 'input') return false;
+            if ((el.getAttribute('type') || '').toLowerCase() !== 'file' || el.disabled) return false;
+            const ac = (el.getAttribute('accept') || '').toLowerCase();
+            return !ac || ac.includes('image') || ac.includes('*');
+          });
+          const afterPick = findBestSingleFileInput(afterInputs, editable);
+          const newInput = afterPick.primary || afterPick.hiddenPortal;
+          if (newInput) {
+            assignFilesToInput(newInput, file);
+            if ((await waitForAttachmentIncrease(beforeCount, composerRoot, 1000)) === true) {
+              rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+              return {
+                ok: true,
+                attached: true,
+                previewDetected: true,
+                method: 'frames_file_input',
+                fileName: file.name,
+                message: 'Modo Frames aberto e imagem anexada 1 única vez no Google Flow.',
+              };
+            }
+          }
+        } catch {
+          /* segue */
+        }
+      }
+
+      if (hiddenPortalInput) {
+        try {
+          assignFilesToInput(hiddenPortalInput, file);
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1100);
+          if (outcome === 'error_toast') {
+            return {
+              ok: false,
+              uploadRejectedByFlow: true,
+              fileName: file.name,
+              error: 'O Google Flow recusou o upload ("Image upload failed"). Tente outra foto ou mude no Flow para Frames.',
+            };
+          }
+          if (outcome === true) {
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'portal_file_input',
+              fileName: file.name,
+              message: 'Imagem anexada 1 única vez no Google Flow.',
             };
           }
         } catch {

@@ -1,15 +1,27 @@
-import { LogOut, Settings, X } from 'lucide-react';
+import { LogOut, Settings, ShieldCheck, X } from 'lucide-react';
 import { Fragment } from 'react';
-import { NAV_FOOTER, NAV_GROUPS, type NavItem, type ViewId } from './data';
+import { ADMIN_NAV_ITEM, NAV_FOOTER, NAV_GROUPS, type NavItem, type ViewId } from './data';
 import { Logo } from './ui';
 import type { UserProfile } from './ProfileSettingsModal';
 import { getInitials } from './ProfileSettingsModal';
 
-function Item({ item, active, onClick }: { item: NavItem; active: boolean; onClick: () => void }) {
+function Item({
+  item,
+  active,
+  onClick,
+  onPrefetch,
+}: {
+  item: NavItem;
+  active: boolean;
+  onClick: () => void;
+  onPrefetch?: () => void;
+}) {
   const Icon = item.icon;
   return (
     <button
       onClick={onClick}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       aria-current={active ? 'page' : undefined}
       className={`group relative flex h-10 w-full items-center gap-3 rounded-xl px-3.5 text-[13px] font-medium transition-all duration-200 ${
         active
@@ -34,6 +46,12 @@ function Item({ item, active, onClick }: { item: NavItem; active: boolean; onCli
 
       {/* Label */}
       <span className="flex-1 truncate text-left tracking-wide">{item.label}</span>
+
+      {item.badge && (
+        <span className="rounded-full border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-[var(--mvz-gold-light)]">
+          {item.badge.text}
+        </span>
+      )}
     </button>
   );
 }
@@ -41,19 +59,23 @@ function Item({ item, active, onClick }: { item: NavItem; active: boolean; onCli
 export function Sidebar({
   view,
   onNavigate,
+  onPrefetch,
   open,
   onClose,
   profile,
   onOpenSettings,
   onLogout,
+  isAdmin = false,
 }: {
   view: ViewId;
   onNavigate: (v: ViewId) => void;
+  onPrefetch?: (v: ViewId) => void;
   open: boolean;
   onClose: () => void;
   profile?: UserProfile;
   onOpenSettings?: () => void;
   onLogout?: () => void;
+  isAdmin?: boolean;
 }) {
   const go = (v: ViewId) => {
     onNavigate(v);
@@ -105,6 +127,16 @@ export function Sidebar({
         {/* ── Nav Links Container: espaçamento e centralização balanceados ── */}
         <nav className="mvz-scroll flex-1 overflow-y-auto px-3.5 py-5 flex flex-col justify-between">
           <div className="space-y-4">
+            {isAdmin && (
+              <div className="space-y-1">
+                <Item
+                  item={{ ...ADMIN_NAV_ITEM, icon: ShieldCheck }}
+                  active={view === 'adm'}
+                  onClick={() => go('adm')}
+                />
+                <div className="mx-2.5 my-3 h-px bg-[var(--mvz-line)]" />
+              </div>
+            )}
             {NAV_GROUPS.map((group, i) => (
               <Fragment key={i}>
                 {i > 0 && <div className="mx-2.5 my-3 h-px bg-[var(--mvz-line)]" />}
@@ -115,6 +147,7 @@ export function Sidebar({
                       item={item}
                       active={view === item.id}
                       onClick={() => go(item.id)}
+                      onPrefetch={onPrefetch ? () => onPrefetch(item.id) : undefined}
                     />
                   ))}
                 </div>

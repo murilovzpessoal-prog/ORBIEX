@@ -3,7 +3,7 @@
  * Canal dedicado v25 (e compatibilidade v24/v23/legado) garante isolamento total mesmo se versões antigas existirem no Chrome.
  */
 (function () {
-  const EXT_VERSION = '2.6.6';
+  const EXT_VERSION = '2.6.7';
   if (window.__ORBIEX_BRIDGE_V26__ === EXT_VERSION) return;
   window.__ORBIEX_BRIDGE_V26__ = EXT_VERSION;
   window.__ORBIEX_BRIDGE_V25__ = EXT_VERSION;

@@ -473,7 +473,6 @@ async function executeOn(el: HTMLElement, input: OrbiexActionInput): Promise<Orb
 
   // Mesmo num clique normal (ex: "clica no botão Copiar Prompt"), captura e guarda o comando copiado!
   highlight(el, `Clicou: ${label.slice(0, 28) || 'elemento'}`);
-  await wait(100);
   const capturedOnClick = await clickAndCaptureClipboard(el);
   if (capturedOnClick) {
     return {

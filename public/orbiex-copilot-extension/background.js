@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.6';
+const EXT_VERSION = '2.6.7';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 let attachInFlightPromise = null;
 let lastBgAttachKey = '';
@@ -300,7 +300,7 @@ async function mainWorldAttachToFlow(payload) {
         role === 'alert' ||
         role === 'status' ||
         /snack|toast|error|failed|mat-mdc-snack/i.test(cls) ||
-        el.childElementCount <= 4;
+        (el.querySelectorAll ? el.querySelectorAll('*').length <= 3 : el.childElementCount <= 4);
       if (!isToastOrCard) continue;
       const rawTxt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const txt = norm(rawTxt);
@@ -315,6 +315,24 @@ async function mainWorldAttachToFlow(payload) {
     }
     const unique = Array.from(new Set(messages));
     return { count: messages.length, messages: unique };
+  }
+
+  function collectBatchHttpFailuresSince(sincePerfMs) {
+    try {
+      const entries = performance.getEntriesByType?.('resource') || [];
+      const bad = [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i];
+        if (!e || e.responseEnd < sincePerfMs) continue;
+        if (!/batchexecute|upload/i.test(e.name || '')) continue;
+        if (typeof e.responseStatus === 'number' && e.responseStatus >= 400) {
+          bad.push(e.responseStatus);
+        }
+      }
+      return bad;
+    } catch {
+      return [];
+    }
   }
 
   function isVisibleWithBg(el) {
@@ -389,18 +407,20 @@ async function mainWorldAttachToFlow(payload) {
     return { readyCount, loadingCount, tileCount };
   }
 
-  async function waitUploadOutcome(baseline, composerRoot, maxMs = 2600) {
-    const step = 120;
+  async function waitUploadOutcome(baseline, composerRoot, maxMs = 4200, actionStartPerf = performance.now()) {
+    const step = 110;
     const tries = Math.max(1, Math.ceil(maxMs / step));
     let sawLoadingOrTile = false;
     for (let i = 0; i < tries; i++) {
       await new Promise((r) => setTimeout(r, step));
       const errNow = collectErrorSignals();
       const newMsg = errNow.messages.find((m) => !baseline.errorMessages.has(m));
+      const badHttp = collectBatchHttpFailuresSince(actionStartPerf);
       if (newMsg || errNow.count > baseline.errorCount) {
+        const suffix = badHttp.length ? ` (HTTP ${badHttp[0]})` : '';
         return {
           status: 'error_toast',
-          errorText: newMsg || errNow.messages[errNow.messages.length - 1] || 'Image upload failed.',
+          errorText: `${newMsg || errNow.messages[errNow.messages.length - 1] || 'Image upload failed.'}${suffix}`,
         };
       }
       const sigNow = countSignals(composerRoot);
@@ -408,22 +428,78 @@ async function mainWorldAttachToFlow(payload) {
         sawLoadingOrTile = true;
       }
       if (sigNow.readyCount > baseline.readyCount) {
-        await new Promise((r) => setTimeout(r, 180));
+        await new Promise((r) => setTimeout(r, 420));
         const errAfter = collectErrorSignals();
         const lateMsg = errAfter.messages.find((m) => !baseline.errorMessages.has(m));
+        const lateHttp = collectBatchHttpFailuresSince(actionStartPerf);
         if (lateMsg || errAfter.count > baseline.errorCount) {
-          return { status: 'error_toast', errorText: lateMsg || 'Image upload failed.' };
+          const suffix = lateHttp.length ? ` (HTTP ${lateHttp[0]})` : '';
+          return {
+            status: 'error_toast',
+            errorText: `${lateMsg || 'Image upload failed.'}${suffix}`,
+          };
         }
-        return { status: 'increased' };
+        const sigStable = countSignals(composerRoot);
+        if (sigStable.readyCount > baseline.readyCount) {
+          return { status: 'increased' };
+        }
       }
-      if (sawLoadingOrTile && i >= 22) {
-        return { status: 'loading_started' };
+      if (badHttp.length && sawLoadingOrTile && i >= 12) {
+        return {
+          status: 'error_toast',
+          errorText: `Google Flow retornou erro HTTP ${badHttp[0]} ao subir a imagem.`,
+        };
       }
+      if (!sawLoadingOrTile && !badHttp.length && (i + 1) * step >= 950) {
+        break;
+      }
+    }
+    const finalErr = collectErrorSignals();
+    const finalMsg = finalErr.messages.find((m) => !baseline.errorMessages.has(m));
+    if (finalMsg || finalErr.count > baseline.errorCount) {
+      return {
+        status: 'error_toast',
+        errorText: finalMsg || 'Image upload failed.',
+      };
     }
     if (sawLoadingOrTile) {
       return { status: 'loading_started' };
     }
     return { status: 'unchanged' };
+  }
+
+  async function verifyDecodableImageInPage(file) {
+    try {
+      const url = URL.createObjectURL(file);
+      return await new Promise((resolve) => {
+        const img = new Image();
+        let done = false;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          img.onload = null;
+          img.onerror = null;
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            /* ignore */
+          }
+          resolve(res);
+        };
+        const t = setTimeout(() => finish({ ok: false, error: 'Tempo esgotado ao decodificar imagem.' }), 2500);
+        img.onload = () =>
+          finish(
+            img.naturalWidth > 0 && img.naturalHeight > 0
+              ? { ok: true, width: img.naturalWidth, height: img.naturalHeight }
+              : { ok: false, error: 'Imagem com dimensões inválidas (0px).' }
+          );
+        img.onerror = () => finish({ ok: false, error: 'Arquivo de imagem corrompido ou bloqueado no navegador.' });
+        img.src = url;
+      });
+    } catch {
+      return { ok: true };
+    }
   }
 
   function clickSafe(el) {
@@ -432,7 +508,7 @@ async function mainWorldAttachToFlow(payload) {
     } catch {
       /* ignore */
     }
-    for (const evName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    for (const evName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
       try {
         el.dispatchEvent(new MouseEvent(evName, { bubbles: true, cancelable: true, view: window }));
       } catch {
@@ -440,7 +516,11 @@ async function mainWorldAttachToFlow(payload) {
       }
     }
     try {
-      if (typeof el.click === 'function') el.click();
+      if (typeof el.click === 'function') {
+        el.click();
+      } else {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      }
     } catch {
       /* ignore */
     }
@@ -529,6 +609,7 @@ async function mainWorldAttachToFlow(payload) {
 
   async function tryAttachOnceOnInput(file, bestInput, baseline, composerRoot) {
     if (!bestInput) return null;
+    const t0 = performance.now();
     try {
       const dt = new DataTransfer();
       dt.items.add(file);
@@ -537,7 +618,7 @@ async function mainWorldAttachToFlow(payload) {
       else bestInput.files = dt.files;
       bestInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
-      const outcome = await waitUploadOutcome(baseline, composerRoot, 2200);
+      const outcome = await waitUploadOutcome(baseline, composerRoot, 4800, t0);
       if (outcome.status === 'error_toast') {
         return {
           ok: false,
@@ -568,6 +649,139 @@ async function mainWorldAttachToFlow(payload) {
     return null;
   }
 
+  async function tryPasteOnEditable(file, editableEl, baseline, composerRoot) {
+    if (!editableEl) return null;
+    const t0 = performance.now();
+    try {
+      try {
+        if (typeof window.focus === 'function') window.focus();
+      } catch {
+        /* ignore */
+      }
+      clickSafe(editableEl);
+      if (typeof editableEl.focus === 'function') editableEl.focus();
+      await new Promise((r) => setTimeout(r, 25));
+      const dtPaste = new DataTransfer();
+      dtPaste.items.add(file);
+      editableEl.dispatchEvent(
+        new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clipboardData: dtPaste,
+        })
+      );
+      const outcome = await waitUploadOutcome(baseline, composerRoot, 4800, t0);
+      if (outcome.status === 'error_toast') {
+        return {
+          ok: false,
+          uploadRejectedByFlow: true,
+          fileName: file.name,
+          error: `Google Flow recusou "${file.name}": ${outcome.errorText}`,
+        };
+      }
+      if (outcome.status === 'increased' || outcome.status === 'loading_started') {
+        rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+        return {
+          ok: true,
+          attached: true,
+          previewDetected: outcome.status === 'increased',
+          method: 'main_paste',
+          fileName: file.name,
+          message: 'Imagem enviada 1 única vez no chat do Google Flow.',
+        };
+      }
+    } catch {
+      /* segue */
+    }
+    return null;
+  }
+
+  /** Aciona o botão nativo "+" / Upload do Flow interceptando o <input type="file"> transitório (Gcc) sem abrir janela do SO */
+  async function tryInterceptPlusUploadPicker(file, ctx0, baseline, composerRoot) {
+    const promptBoxEl =
+      (ctx0.all || []).find((el) => /flow-base-prompt-box|flow-prompt-box/i.test(String(el.tagName || ''))) ||
+      ctx0.outerComposer ||
+      composerRoot;
+    const scopeBtns = (ctx0.all || []).filter((el) => {
+      if ((el.tagName || '').toLowerCase() !== 'button' || !isVis(el) || el.disabled) return false;
+      if (promptBoxEl && (promptBoxEl === el || promptBoxEl.contains?.(el) || deepAncs(el, 6).includes(promptBoxEl))) {
+        return true;
+      }
+      const r = el.getBoundingClientRect();
+      return r.top >= ctx0.vh * 0.45 && r.width <= 140 && r.height <= 90;
+    });
+    const plusBtn = scopeBtns.find((btn) => {
+      const iconTxt = norm(btn.querySelector('mat-icon, .material-icons, .material-symbols-outlined')?.textContent || '');
+      const meta = norm(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.innerText || ''}`);
+      if (/^(send|arrow|close|remover|remove|delete|excluir)/.test(iconTxt || meta)) return false;
+      return iconTxt === 'add' || iconTxt === 'add photo alternate' || /\b(adicionar midia|add media|upload|anexar|attach)\b/.test(meta);
+    });
+    if (!plusBtn) return null;
+
+    const protoClick = window.HTMLInputElement?.prototype?.click;
+    if (typeof protoClick !== 'function') return null;
+
+    let capturedInput = null;
+    const patchedClick = function (...args) {
+      if ((this.tagName || '').toLowerCase() === 'input' && (this.getAttribute('type') || '').toLowerCase() === 'file') {
+        capturedInput = this;
+        return undefined;
+      }
+      return protoClick.apply(this, args);
+    };
+
+    const t0 = performance.now();
+    window.HTMLInputElement.prototype.click = patchedClick;
+    try {
+      clickSafe(plusBtn);
+      await new Promise((r) => setTimeout(r, 140));
+
+      if (!capturedInput) {
+        const menuItems = collectAll(document).filter((el) => {
+          const role = (el.getAttribute?.('role') || '').toLowerCase();
+          const tag = (el.tagName || '').toLowerCase();
+          if (tag !== 'button' && role !== 'menuitem' && role !== 'option') return false;
+          if (!isVis(el)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.top < ctx0.vh * 0.08) return false;
+          const txt = norm(`${el.innerText || el.textContent || ''} ${el.getAttribute('aria-label') || ''}`);
+          return /\b(upload|fazer upload|enviar imagem|carregar|computador|dispositivo|device)\b/.test(txt);
+        });
+        if (menuItems[0]) {
+          clickSafe(menuItems[0]);
+          await new Promise((r) => setTimeout(r, 140));
+        }
+      }
+    } finally {
+      window.HTMLInputElement.prototype.click = protoClick;
+    }
+
+    if (!capturedInput) {
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+
+    const rCaptured = await tryAttachOnceOnInput(file, capturedInput, baseline, composerRoot);
+    if (rCaptured) {
+      return { ...rCaptured, method: 'main_plus_picker' };
+    }
+    const extraCheck = await waitUploadOutcome(baseline, composerRoot, 2200, t0);
+    if (extraCheck.status === 'error_toast') {
+      return {
+        ok: false,
+        uploadRejectedByFlow: true,
+        fileName: file.name,
+        error: `Google Flow recusou "${file.name}": ${extraCheck.errorText}`,
+      };
+    }
+    return null;
+  }
+
   async function tryDropSingleTarget(file, targetEl, editableToFocus, baseline, composerRoot, bubbleWatchEl = null) {
     if (!targetEl) return { result: null, bubbledToWatch: false };
     let bubbledToWatch = false;
@@ -577,6 +791,7 @@ async function mainWorldAttachToFlow(payload) {
     if (bubbleWatchEl && bubbleWatchEl !== targetEl && typeof bubbleWatchEl.addEventListener === 'function') {
       bubbleWatchEl.addEventListener('drop', onWatchDrop, { once: true });
     }
+    const t0 = performance.now();
     try {
       try {
         if (typeof window.focus === 'function') window.focus();
@@ -586,7 +801,7 @@ async function mainWorldAttachToFlow(payload) {
       if (editableToFocus) {
         clickSafe(editableToFocus);
         if (typeof editableToFocus.focus === 'function') editableToFocus.focus();
-        await new Promise((r) => setTimeout(r, 30));
+        await new Promise((r) => setTimeout(r, 25));
       }
       const box = targetEl.getBoundingClientRect?.() || { left: 200, top: 500, width: 400, height: 80 };
       const clientX = Math.round(box.left + Math.max(8, (box.width || 40) / 2));
@@ -610,9 +825,9 @@ async function mainWorldAttachToFlow(payload) {
             dataTransfer: dtDrop,
           })
         );
-        if (evType !== 'drop') await new Promise((r) => setTimeout(r, 16));
+        if (evType !== 'drop') await new Promise((r) => setTimeout(r, 12));
       }
-      const outcome = await waitUploadOutcome(baseline, composerRoot, bubbledToWatch ? 3200 : 1200);
+      const outcome = await waitUploadOutcome(baseline, composerRoot, bubbledToWatch ? 4500 : 2200, t0);
       if (outcome.status === 'error_toast') {
         return {
           bubbledToWatch,
@@ -659,6 +874,16 @@ async function mainWorldAttachToFlow(payload) {
       lastModified: Date.now(),
     });
 
+    const decoded = await verifyDecodableImageInPage(file);
+    if (!decoded.ok) {
+      return {
+        ok: false,
+        invalidImage: true,
+        fileName: file.name,
+        error: decoded.error || 'Imagem inválida ou corrompida no navegador.',
+      };
+    }
+
     const ctx0 = findChatContext();
     const { editable, composerRoot, outerComposer, bestInput, hiddenPortalInput } = ctx0;
     const baseSig = countSignals(composerRoot);
@@ -669,11 +894,19 @@ async function mainWorldAttachToFlow(payload) {
       errorMessages: new Set(baseErr.messages),
     };
 
-    // 1. Tenta input[type="file"] nativo no compositor (até depth <= 6)
+    // 1. Input[type="file"] nativo já visível/escopado no compositor
     const rInput = await tryAttachOnceOnInput(file, bestInput, baseline, composerRoot);
     if (rInput) return rInput;
 
-    // 2. Drop estritamente 1x no campo editável; só resgata em outerComposer se o editor engolir a propagação!
+    // 2. Canal prioritário no Flow: ClipboardEvent('paste') no editor (source PROMPT_BOX_PASTE, 1x isolado sem duplicar drag-drop global)
+    const rPaste = await tryPasteOnEditable(file, editable, baseline, composerRoot);
+    if (rPaste) return rPaste;
+
+    // 3. Botão nativo "+" -> Upload do Flow com captura do <input type="file"> transitório (source PLUS_BUTTON, zero dialog SO)
+    const rPlus = await tryInterceptPlusUploadPicker(file, ctx0, baseline, composerRoot);
+    if (rPlus) return rPlus;
+
+    // 4. Último recurso no compositor: DragEvent('drop') 1x (somente se nem paste nem +/Upload responderam)
     let dropAlreadyBubbled = false;
     if (editable) {
       const watchTarget = outerComposer && outerComposer !== editable ? outerComposer : null;
@@ -697,47 +930,6 @@ async function mainWorldAttachToFlow(payload) {
         null
       );
       if (fallbackRes.result) return fallbackRes.result;
-    }
-
-    // 3. Paste direto no campo de chat focado (só roda se nenhum drop atingiu outerComposer)
-    if (editable && !dropAlreadyBubbled) {
-      try {
-        clickSafe(editable);
-        if (typeof editable.focus === 'function') editable.focus();
-        await new Promise((r) => setTimeout(r, 30));
-        const dtPaste = new DataTransfer();
-        dtPaste.items.add(file);
-        editable.dispatchEvent(
-          new ClipboardEvent('paste', {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            clipboardData: dtPaste,
-          })
-        );
-        const outcome = await waitUploadOutcome(baseline, composerRoot, 1400);
-        if (outcome.status === 'error_toast') {
-          return {
-            ok: false,
-            uploadRejectedByFlow: true,
-            fileName: file.name,
-            error: `Google Flow recusou "${file.name}": ${outcome.errorText}`,
-          };
-        }
-        if (outcome.status === 'increased' || outcome.status === 'loading_started') {
-          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: outcome.status === 'increased',
-            method: 'main_paste',
-            fileName: file.name,
-            message: 'Imagem colada 1 única vez no chat do Google Flow.',
-          };
-        }
-      } catch {
-        /* segue */
-      }
     }
 
     // 4. Slot de frame ou troca para "Frames"/"Ingredientes"

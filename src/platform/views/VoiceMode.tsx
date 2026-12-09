@@ -30,6 +30,8 @@ import { describeOrbiexScreen, orbiexSmartAction, scrollOrbiex } from '../orbiex
 import { openCopilotInstallModal } from '../PermissionsOnboardingModal';
 import { copyText, getAgentClipboard, setAgentClipboard } from '../clipboard';
 import { downloadOrOpenWorkflowImages } from '../voiceMediaHelper';
+import { prefetchProductsCatalog } from '../productsStore';
+import { prefetchPromptsCatalog } from '../promptsStore';
 import {
   attachImageRecordToFlow,
   copyLocalImageToClipboard,
@@ -687,7 +689,7 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.6 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Upload Direto no Chat do Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens no chat e clicar ou digitar dentro das interfaces.
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.7 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Upload Direto no Chat do Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens no chat e clicar ou digitar dentro das interfaces.
   - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções! Se pedirem "abre o meu Finder" ou "abre meus downloads", chame open_destination(target="finder") direto sem enrolar!
   - MODO MANUAL PASSO A PASSO POR PADRÃO (REGRA ABSOLUTA — ZERO INICIATIVA AUTOMÁTICA):
     * Quando o usuário pedir para abrir ou ir no Google Flow ("abre o Google Flow", "abre o Flow", "vai no Flow"): chame ÚNICA E EXCLUSIVAMENTE open_destination(target="flow") (ou return_to_open_tab(target="flow")) e PARE! É EXPRESSAMENTE PROIBIDO clicar em "Novo projeto", pegar produto ou anexar foto sem ele mandar!
@@ -716,7 +718,8 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 
 NAVEGAÇÃO DENTRO DA PRÓPRIA ORBIEX (MUITO IMPORTANTE):
   - Você continua ativo e ouvindo enquanto o usuário navega pela Orbiex: ao abrir uma aba interna, a esfera vira um mini-painel no canto da tela e a conversa segue normalmente. NUNCA diga que a conversa vai encerrar.
-  - Abas internas (use open_destination): home, journey (Minha Jornada), products (Produtos Campeões), product_score (Score de Produto), store_score (Score Lojista), scanner, hooks, headlines, prompt_gen (Gerador de Prompts), prompts (Biblioteca), motion (Extrator de Movimentos), turbo, antirestriction, members (Área de Membros/aulas), support, agent (Agente).
+  - Se pedir para baixar só a imagem ("baixa a imagem", "baixa a foto do produto"), chame download_workflow_images imediatamente com includeBothPair=false (só passe includeBothPair=true quando ele pedir "as duas imagens" / "produto e influenciadora").
+  - Abas internas (use open_destination com resposta imediata — ex.: "vai na aba de produtos" -> open_destination(target="products") no mesmo instante!): home, journey (Minha Jornada), products (Produtos Campeões), product_score (Score de Produto), store_score (Score Lojista), scanner, hooks, headlines, prompt_gen (Gerador de Prompts), prompts (Biblioteca), motion (Extrator de Movimentos), turbo, antirestriction, members (Área de Membros/aulas), support, agent (Agente).
   - Depois de abrir uma aba, você pode clicar, digitar e copiar dentro dela com click_element_on_page, type_text_on_page e copy_from_page (surface "orbiex"). Ex.: "abre headlines, digita shorts modelador e clica em gerar" = open_destination + type_text_on_page + click_element_on_page em sequência.
   - O usuário NÃO precisa dizer o nome exato do botão: passe a descrição dele ("o botão de gerar", "o primeiro produto", "o chat da direita embaixo") e a posição em spatialHint. O sistema enxerga a tela e escolhe o elemento certo.
   - Se a tela tiver dois elementos parecidos (ex.: dois chats), use a posição que o usuário disse para diferenciar. Se ele não disse e houver ambiguidade, pergunte em uma frase curta qual deles.
@@ -882,9 +885,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   };
   const externalWinRefs = useRef<Record<string, Window | null>>({});
 
-  // Mantém o Service Worker da extensão MV3 acordado enquanto a voz está ativa
+  // Mantém o Service Worker da extensão MV3 acordado enquanto a voz está ativa e pré-aquece catálogo
   useEffect(() => {
     if (!open) return;
+    prefetchProductsCatalog();
+    prefetchPromptsCatalog();
     const t = window.setInterval(() => {
       if (isCopilotInstalled()) pingCopilot();
     }, 18000);
@@ -1244,9 +1249,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 automaticActivityDetection: {
                   disabled: false,
                   startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-                  endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-                  prefixPaddingMs: 250,
-                  silenceDurationMs: 550,
+                  endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+                  prefixPaddingMs: 180,
+                  silenceDurationMs: 360,
                 },
               };
             }
@@ -1298,7 +1303,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             const waitTranscriptionIfEmpty = async () => {
               let now = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
               if (!now) {
-                await new Promise((r) => window.setTimeout(r, 240));
+                await new Promise((r) => window.setTimeout(r, 90));
                 now = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
               }
               return now;
@@ -1514,7 +1519,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   if (resolveSurface(args.surface) === 'orbiex') {
                     prevExternalClick = false;
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'click',
                       target: btnName,
@@ -1591,7 +1595,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   if (resolveSurface(args.surface) === 'orbiex') {
                     prevExternalClick = false;
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'type',
                       target: fieldHint,
@@ -1657,7 +1660,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (resolveSurface(args.surface) === 'orbiex') {
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'copy',
                       target: what,
@@ -1921,14 +1923,19 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (dest.kind === 'internal') {
-                    if (document.visibilityState !== 'visible' && (await hasExtension())) await copilotFocusOrbiex();
                     lastSurfaceRef.current = 'orbiex';
                     onNavigateRef.current?.(dest.viewId);
                     currentViewRef.current = dest.label;
                     setCompact(true);
+                    if (dest.viewId === 'products') prefetchProductsCatalog();
+                    else if (dest.viewId === 'prompts') prefetchPromptsCatalog();
+                    if (document.visibilityState !== 'visible') {
+                      void hasExtension().then((ok) => {
+                        if (ok) void copilotFocusOrbiex();
+                      });
+                    }
                     setActionBanner({ label: `Abrindo ${dest.label}...`, openedAuto: true });
-                    window.setTimeout(() => setActionBanner(null), 2000);
-                    await new Promise((r) => window.setTimeout(r, 40));
+                    window.setTimeout(() => setActionBanner(null), 1600);
                     reply(
                       `Aba "${dest.label}" aberta na Orbiex. A conversa por voz continua ativa e pronta para clicar, copiar ou digitar (surface "orbiex").`
                     );

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.6.6';
+export const LATEST_COPILOT_VERSION = '2.6.7';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import type { PieceType } from './views/HeadlinesView';
 import { supabase } from '../lib/supabaseClient';
 import { buildAdminHeaders, isCurrentUserAdmin } from './adminConfig';
+import { readCatalogCache, writeCatalogCache } from './catalogIdbCache';
 
 export type ProductCategory =
   | 'Fitness'
@@ -413,11 +414,71 @@ const GLOBAL_HIDDEN_CACHE_KEY = 'orbiex_global_hidden_base_v1';
 const EVENT_KEY = 'orbiex_products_updated';
 const PRODUCT_ROW_PREFIX = 'orbiex_product::';
 const HIDDEN_BASE_ROW_KEY = 'orbiex_catalog::hidden_base_products_v1';
+const IDB_PRODUCTS_KEY = 'products_v1';
+const GLOBAL_PRODUCTS_TTL_MS = 120000;
+const LOCALSTORAGE_MAX_CHARS = 1200000;
 
 let memoryGlobalProducts: WinningProduct[] | null = null;
 let memoryHiddenBaseIds: string[] | null = null;
 let inflightGlobalFetch: Promise<WinningProduct[]> | null = null;
+let inflightIdbHydrate: Promise<boolean> | null = null;
+let idbHydrated = false;
 let lastGlobalFetchAt = 0;
+const warmedImageUrls = new Set<string>();
+
+function warmupTopProductImages(list: WinningProduct[], count = 8): void {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  const slice = (list || []).slice(0, count);
+  for (const item of slice) {
+    const src = item?.image;
+    if (!src || warmedImageUrls.has(src)) continue;
+    warmedImageUrls.add(src);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => {});
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function hydrateProductsCache(): Promise<boolean> {
+  if (idbHydrated) return Boolean(memoryGlobalProducts?.length);
+  if (inflightIdbHydrate) return inflightIdbHydrate;
+  inflightIdbHydrate = (async () => {
+    try {
+      const rec = await readCatalogCache<WinningProduct>(IDB_PRODUCTS_KEY);
+      idbHydrated = true;
+      if (!rec?.items?.length) return false;
+      if (!memoryGlobalProducts || !memoryGlobalProducts.length) {
+        memoryGlobalProducts = rec.items;
+        if (Array.isArray(rec.hiddenBaseIds)) {
+          memoryHiddenBaseIds = rec.hiddenBaseIds.map(String);
+        }
+        warmupTopProductImages(rec.items, 8);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event(EVENT_KEY));
+        }
+      }
+      return true;
+    } catch {
+      idbHydrated = true;
+      return false;
+    } finally {
+      inflightIdbHydrate = null;
+    }
+  })();
+  return inflightIdbHydrate;
+}
+
+export function prefetchProductsCatalog(): void {
+  void hydrateProductsCache();
+  void fetchGlobalProducts(false);
+}
 
 export function normalizeProductLink(raw?: string): string {
   const s = String(raw || '').trim();
@@ -457,13 +518,28 @@ function getGlobalCache(): WinningProduct[] {
 function saveGlobalCache(list: WinningProduct[]): void {
   const clean = list.filter((p) => p && p.name && p.image);
   memoryGlobalProducts = clean;
-  try {
-    localStorage.setItem(GLOBAL_CACHE_KEY, JSON.stringify(clean));
-  } catch {
-    /* ignore quota errors if cache gets huge */
-  }
+  warmupTopProductImages(clean, 8);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(EVENT_KEY));
+  }
+  void writeCatalogCache(IDB_PRODUCTS_KEY, {
+    items: clean,
+    hiddenBaseIds: getHiddenBaseCache(),
+    updatedAt: Date.now(),
+  });
+  try {
+    const serialized = JSON.stringify(clean);
+    if (serialized.length <= LOCALSTORAGE_MAX_CHARS) {
+      localStorage.setItem(GLOBAL_CACHE_KEY, serialized);
+    } else {
+      localStorage.removeItem(GLOBAL_CACHE_KEY);
+    }
+  } catch {
+    try {
+      localStorage.removeItem(GLOBAL_CACHE_KEY);
+    } catch {
+      /* ignore quota errors if cache gets huge */
+    }
   }
 }
 
@@ -541,15 +617,19 @@ function parseSupabaseProductRows(rows: Array<{ avatar_url?: string | null }>): 
 }
 
 export async function fetchGlobalProducts(force = false): Promise<WinningProduct[]> {
+  if (!force && !memoryGlobalProducts && !idbHydrated) {
+    await hydrateProductsCache();
+  }
   const now = Date.now();
   if (!force && inflightGlobalFetch) return inflightGlobalFetch;
-  if (!force && now - lastGlobalFetchAt < 8000 && memoryGlobalProducts) {
+  if (!force && now - lastGlobalFetchAt < GLOBAL_PRODUCTS_TTL_MS && memoryGlobalProducts) {
     return memoryGlobalProducts;
   }
 
   inflightGlobalFetch = (async () => {
     try {
-      const res = await fetch('/api/products?t=' + Date.now(), { cache: 'no-store' });
+      const url = force ? `/api/products?t=${Date.now()}` : '/api/products';
+      const res = await fetch(url, force ? { cache: 'no-store' } : undefined);
       if (res.ok) {
         const json = await res.json();
         if (json?.success && Array.isArray(json.products)) {
@@ -909,18 +989,24 @@ export function useProducts() {
   }, []);
 
   const refreshGlobal = useCallback(async (force = false) => {
-    setLoadingGlobal(true);
+    const showLoading = force || !memoryGlobalProducts;
+    if (showLoading) setLoadingGlobal(true);
     try {
       await fetchGlobalProducts(force);
     } finally {
-      setLoadingGlobal(false);
+      if (showLoading) setLoadingGlobal(false);
     }
   }, []);
 
   useEffect(() => {
-    refreshGlobal();
+    void hydrateProductsCache();
+    if (!memoryGlobalProducts || Date.now() - lastGlobalFetchAt >= GLOBAL_PRODUCTS_TTL_MS) {
+      void refreshGlobal(false);
+    }
     const onFocus = () => {
-      void fetchGlobalProducts(false);
+      if (!memoryGlobalProducts || Date.now() - lastGlobalFetchAt >= GLOBAL_PRODUCTS_TTL_MS) {
+        void fetchGlobalProducts(false);
+      }
     };
     window.addEventListener(EVENT_KEY, refresh);
     window.addEventListener('storage', refresh);

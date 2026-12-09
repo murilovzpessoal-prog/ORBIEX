@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { PROMPT_CARDS, type PromptCard } from './promptCards';
 import { supabase } from '../lib/supabaseClient';
 import { buildAdminHeaders, isCurrentUserAdmin } from './adminConfig';
+import { readCatalogCache, writeCatalogCache } from './catalogIdbCache';
 
 export interface AdminPromptCard extends PromptCard {
   isGlobalAdmin?: boolean;
@@ -29,13 +30,42 @@ const GLOBAL_HIDDEN_CACHE_KEY = 'orbiex_global_hidden_prompts_v1';
 const EVENT_KEY = 'orbiex_prompts_updated';
 const PROMPT_ROW_PREFIX = 'orbiex_prompt::';
 const HIDDEN_BASE_ROW_KEY = 'orbiex_catalog::hidden_base_prompts_v1';
+const IDB_PROMPTS_KEY = 'prompts_v1';
+const GLOBAL_PROMPTS_TTL_MS = 120000;
 
 const BASE_PROMPT_IDS = new Set(PROMPT_CARDS.map((p) => p.id));
 
 let memoryGlobalPrompts: AdminPromptCard[] | null = null;
 let memoryHiddenBaseIds: string[] | null = null;
 let inflightGlobalFetch: Promise<AdminPromptCard[]> | null = null;
+let idbHydrated = false;
 let lastGlobalFetchAt = 0;
+
+export async function hydratePromptsCache(): Promise<boolean> {
+  if (idbHydrated) return Boolean(memoryGlobalPrompts?.length);
+  idbHydrated = true;
+  try {
+    const rec = await readCatalogCache<AdminPromptCard>(IDB_PROMPTS_KEY);
+    if (!rec?.items?.length) return false;
+    if (!memoryGlobalPrompts || !memoryGlobalPrompts.length) {
+      memoryGlobalPrompts = rec.items;
+      if (Array.isArray(rec.hiddenBaseIds)) {
+        memoryHiddenBaseIds = rec.hiddenBaseIds.map(String);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(EVENT_KEY));
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function prefetchPromptsCatalog(): void {
+  void hydratePromptsCache();
+  void fetchGlobalPrompts(false);
+}
 
 export function normalizePromptMediaUrl(raw?: string): string {
   const s = String(raw || '').trim().replace(/^<|>$/g, '');
@@ -231,13 +261,27 @@ function getGlobalCache(): AdminPromptCard[] {
 function saveGlobalCache(list: AdminPromptCard[]): void {
   const clean = list.filter((p) => p && p.title && p.mediaUrl && p.prompt);
   memoryGlobalPrompts = clean;
-  try {
-    localStorage.setItem(GLOBAL_CACHE_KEY, JSON.stringify(clean));
-  } catch {
-    /* ignore */
-  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(EVENT_KEY));
+  }
+  void writeCatalogCache(IDB_PROMPTS_KEY, {
+    items: clean,
+    hiddenBaseIds: getHiddenBaseCache(),
+    updatedAt: Date.now(),
+  });
+  try {
+    const serialized = JSON.stringify(clean);
+    if (serialized.length <= 1200000) {
+      localStorage.setItem(GLOBAL_CACHE_KEY, serialized);
+    } else {
+      localStorage.removeItem(GLOBAL_CACHE_KEY);
+    }
+  } catch {
+    try {
+      localStorage.removeItem(GLOBAL_CACHE_KEY);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -299,15 +343,19 @@ function parseSupabasePromptRows(rows: Array<{ avatar_url?: string | null }>): A
 }
 
 export async function fetchGlobalPrompts(force = false): Promise<AdminPromptCard[]> {
+  if (!force && !memoryGlobalPrompts && !idbHydrated) {
+    await hydratePromptsCache();
+  }
   const now = Date.now();
   if (!force && inflightGlobalFetch) return inflightGlobalFetch;
-  if (!force && now - lastGlobalFetchAt < 8000 && memoryGlobalPrompts) {
+  if (!force && now - lastGlobalFetchAt < GLOBAL_PROMPTS_TTL_MS && memoryGlobalPrompts) {
     return memoryGlobalPrompts;
   }
 
   inflightGlobalFetch = (async () => {
     try {
-      const res = await fetch('/api/prompts?t=' + Date.now(), { cache: 'no-store' });
+      const url = force ? `/api/prompts?t=${Date.now()}` : '/api/prompts';
+      const res = await fetch(url, force ? { cache: 'no-store' } : undefined);
       if (res.ok) {
         const json = await res.json();
         if (json?.success && Array.isArray(json.prompts)) {
@@ -602,18 +650,24 @@ export function usePrompts() {
   }, []);
 
   const refreshGlobal = useCallback(async (force = false) => {
-    setLoadingGlobal(true);
+    const showLoading = force || !memoryGlobalPrompts;
+    if (showLoading) setLoadingGlobal(true);
     try {
       await fetchGlobalPrompts(force);
     } finally {
-      setLoadingGlobal(false);
+      if (showLoading) setLoadingGlobal(false);
     }
   }, []);
 
   useEffect(() => {
-    refreshGlobal();
+    void hydratePromptsCache();
+    if (!memoryGlobalPrompts || Date.now() - lastGlobalFetchAt >= GLOBAL_PROMPTS_TTL_MS) {
+      void refreshGlobal(false);
+    }
     const onFocus = () => {
-      void fetchGlobalPrompts(false);
+      if (!memoryGlobalPrompts || Date.now() - lastGlobalFetchAt >= GLOBAL_PROMPTS_TTL_MS) {
+        void fetchGlobalPrompts(false);
+      }
     };
     window.addEventListener(EVENT_KEY, refresh);
     window.addEventListener('storage', refresh);

@@ -139,6 +139,9 @@ module.exports = async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
+      if (!req.query?.t) {
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=20, stale-while-revalidate=60');
+      }
       const [{ data, error }, hiddenBaseIds] = await Promise.all([
         supabase
           .from('profiles')

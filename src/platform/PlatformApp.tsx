@@ -34,6 +34,8 @@ import { LoginView } from './views/LoginView';
 import { VoiceMode } from './views/VoiceMode';
 import { getLoggedUserEmail, isAdminEmail } from './adminConfig';
 import { emitVoiceTurn, getVoiceHistory, onVoiceOpenRequest, type VoiceTurn } from './voiceBus';
+import { prefetchProductsCatalog } from './productsStore';
+import { prefetchPromptsCatalog } from './promptsStore';
 
 const VIEW_LABEL: Partial<Record<ViewId, string>> = {
   home: 'Início',
@@ -98,6 +100,7 @@ export default function PlatformApp() {
   // Orbiex Voice GLOBAL: a sessão de voz sobrevive à troca de abas
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceHistory, setVoiceHistory] = useState<VoiceTurn[]>([]);
+  const [keepProductsAlive, setKeepProductsAlive] = useState<boolean>(() => fromHash() === 'products');
   useEffect(
     () =>
       onVoiceOpenRequest(() => {
@@ -144,6 +147,7 @@ export default function PlatformApp() {
 
   const navigate = useCallback((v: ViewId) => {
     if (v === 'adm' && !isAdminEmail(getLoggedUserEmail())) return;
+    if (v === 'products') setKeepProductsAlive(true);
     setView(v);
     window.location.hash = `#/${v}`;
     document.getElementById('mvz-main')?.scrollTo({ top: 0 });
@@ -163,6 +167,24 @@ export default function PlatformApp() {
     window.location.hash = '#/login';
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const prefetchView = useCallback((v: ViewId) => {
+    if (v === 'products' || v === 'product' || v === 'headlines' || v === 'hooks') {
+      prefetchProductsCatalog();
+      if (v === 'products') setKeepProductsAlive(true);
+    } else if (v === 'prompts') {
+      prefetchPromptsCatalog();
+    }
+  }, []);
+
+  // Pré-carrega catálogo global e aquece aba Produtos em segundo plano logo após autenticar
+  useEffect(() => {
+    if (!isAuthenticated || showingInstructions) return;
+    prefetchProductsCatalog();
+    prefetchPromptsCatalog();
+    const timer = window.setTimeout(() => setKeepProductsAlive(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, showingInstructions]);
 
   // Revalida em segundo plano se a sessão logada pertence realmente a um comprador aprovado da Cakto ou ADM
   useEffect(() => {
@@ -296,6 +318,7 @@ export default function PlatformApp() {
       <Sidebar
         view={view}
         onNavigate={navigate}
+        onPrefetch={prefetchView}
         open={menu}
         onClose={() => setMenu(false)}
         profile={profile}
@@ -320,7 +343,15 @@ export default function PlatformApp() {
             {view === 'members' && <MembersView onNavigate={navigate} />}
             {view === 'agent' && <AgentView seed={seed} onSeedUsed={clearSeed} startNew={startNew} onStarted={clearStartNew} onNavigate={navigate} />}
             {view === 'journey' && <JourneyView onUse={useInAgent} onNavigate={navigate} />}
-            {view === 'products' && <WinningProductsView onUseInAgent={useInAgent} onNavigate={navigate} />}
+            {keepProductsAlive && (
+              <div className={view === 'products' ? 'contents' : 'hidden'}>
+                <WinningProductsView
+                  onUseInAgent={useInAgent}
+                  onNavigate={navigate}
+                  isActive={view === 'products'}
+                />
+              </div>
+            )}
             {view === 'product' && <ProductScoreView onUseInAgent={useInAgent} />}
             {view === 'store' && <StoreScoreView onUseInAgent={useInAgent} />}
             {view === 'scanner' && <ScannerView onUseInAgent={useInAgent} />}

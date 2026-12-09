@@ -75,9 +75,11 @@ const CATEGORIES = [
 export function WinningProductsView({
   onUseInAgent,
   onNavigate,
+  isActive = true,
 }: {
   onUseInAgent: (prompt: string) => void;
   onNavigate: (view: ViewId) => void;
+  isActive?: boolean;
 }) {
   const { products, addProduct, deleteProduct, removeGlobalProduct } = useProducts();
   const isAdmin = isCurrentUserAdmin();
@@ -93,7 +95,14 @@ export function WinningProductsView({
   const [newProdCat, setNewProdCat] = useState<string>('Croppeds');
 
   useEffect(() => {
-    if (activeModal || showAddModal) {
+    if (!isActive) {
+      setActiveModal(null);
+      setShowAddModal(false);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    if (isActive && (activeModal || showAddModal)) {
       const orig = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
@@ -191,7 +200,7 @@ export function WinningProductsView({
     setShowAddModal(false);
   };
   return (
-    <div className="mvz-fade-up pb-12">
+    <div className="pb-12">
       {/* ── Top Eyebrow & Headline ── */}
       <div className="mb-8 flex flex-col justify-between gap-4 md:flex-row md:items-end">
         <div>
@@ -253,10 +262,11 @@ export function WinningProductsView({
 
       {/* ── Product Cards Grid (fiel ao Print 1) ── */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
-        {filtered.map((prod) => (
+        {filtered.map((prod, idx) => (
           <div
             key={prod.id}
-            className="group flex flex-col transition duration-300"
+            style={{ contentVisibility: 'auto', containIntrinsicSize: '260px 390px' }}
+            className="group flex flex-col"
           >
             {/* Image card with rounded corners, aspect ratio and bottom gradient */}
             <div
@@ -267,7 +277,8 @@ export function WinningProductsView({
               <img
                 src={prod.image}
                 alt={prod.name}
-                loading="lazy"
+                loading={idx < 8 ? 'eager' : 'lazy'}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-105"
               />

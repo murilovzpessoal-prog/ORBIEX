@@ -1,5 +1,6 @@
-import { getAllProducts } from './productsStore';
+import { getAllProducts, fetchGlobalProducts } from './productsStore';
 import { PROMPT_CARDS } from './promptCards';
+import { saveDataUrlToVault } from './localMediaVault';
 
 function norm(s: string): string {
   return String(s || '')
@@ -11,11 +12,59 @@ function norm(s: string): string {
     .trim();
 }
 
-async function triggerDownload(url: string, filename: string): Promise<void> {
-  const resolvedUrl = url.startsWith('http') ? url : url.startsWith('/') ? url : `/${url}`;
+function dataUrlToBlobFast(dataUrl: string): { blob: Blob; mime: string; cleanDataUrl: string } | null {
   try {
-    const res = await fetch(resolvedUrl);
-    const blob = await res.blob();
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const header = dataUrl.slice(5, commaIdx);
+    const semiIdx = header.indexOf(';');
+    const mime = (semiIdx >= 0 ? header.slice(0, semiIdx) : header) || 'image/jpeg';
+    const b64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return {
+      blob: new Blob([bytes], { type: mime }),
+      mime,
+      cleanDataUrl: dataUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve('');
+    }
+  });
+}
+
+async function triggerDownload(url: string, filename: string): Promise<void> {
+  const isData = url.startsWith('data:');
+  const resolvedUrl = isData || url.startsWith('http') ? url : url.startsWith('/') ? url : `/${url}`;
+  try {
+    let blob: Blob;
+    let dataUrlForVault = '';
+    if (isData) {
+      const parsed = dataUrlToBlobFast(resolvedUrl);
+      if (parsed) {
+        blob = parsed.blob;
+        dataUrlForVault = parsed.cleanDataUrl;
+      } else {
+        const res = await fetch(resolvedUrl);
+        blob = await res.blob();
+      }
+    } else {
+      const res = await fetch(resolvedUrl);
+      blob = await res.blob();
+    }
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = blobUrl;
@@ -23,7 +72,14 @@ async function triggerDownload(url: string, filename: string): Promise<void> {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    // Sincroniza em segundo plano no cofre local (sem atrasar o download!)
+    void (async () => {
+      const vaultUrl = dataUrlForVault || (await blobToDataUrl(blob));
+      if (vaultUrl) {
+        await saveDataUrlToVault(filename, blob.type || 'image/jpeg', vaultUrl, 'download');
+      }
+    })();
   } catch {
     window.open(resolvedUrl, '_blank', 'noopener,noreferrer');
   }
@@ -37,11 +93,19 @@ export async function downloadOrOpenWorkflowImages(opts: {
   const downloaded: string[] = [];
   const pQuery = norm(opts.productQuery || '');
   const iQuery = norm(opts.influencerOrSceneQuery || '');
-  const wantPair = Boolean(opts.includeBothPair) || (!pQuery && !iQuery);
+  const wantPair = Boolean(opts.includeBothPair);
+  const wantProduct = Boolean(pQuery) || wantPair || !iQuery;
+  const wantRef = Boolean(iQuery) || wantPair;
+
+  // Dispara refresh silencioso se ainda estiver frio sem travar o download imediato
+  let products = getAllProducts();
+  if (!products.length) {
+    await fetchGlobalProducts(false).catch(() => {});
+    products = getAllProducts();
+  }
 
   // 1. Foto do Produto Campeão
-  if (pQuery || wantPair) {
-    const products = getAllProducts();
+  if (wantProduct) {
     let bestProd = products[0];
     if (pQuery) {
       const tokens = pQuery.split(' ').filter((t) => t.length > 2);
@@ -57,13 +121,14 @@ export async function downloadOrOpenWorkflowImages(opts: {
     }
     if (bestProd?.image) {
       const slug = norm(bestProd.name).replace(/\s+/g, '-').slice(0, 36) || 'produto';
-      await triggerDownload(bestProd.image, `1-produto-${slug}.jpg`);
+      const ext = /^data:image\/png|\.png(\?|$)/i.test(bestProd.image) ? 'png' : 'jpg';
+      await triggerDownload(bestProd.image, `1-produto-${slug}.${ext}`);
       downloaded.push(`Produto "${bestProd.name}"`);
     }
   }
 
-  // 2. Imagem de Influenciadora / Ambiente da Biblioteca
-  if (iQuery || wantPair) {
+  // 2. Imagem de Influenciadora / Ambiente da Biblioteca (somente quando pedida ou includeBothPair=true)
+  if (wantRef) {
     const refImages = PROMPT_CARDS.filter((c) => c.mediaType === 'image');
     const influencers = refImages.filter((c) => c.filterCategory === 'Influenciadoras');
     let chosen = influencers[0] || refImages[0];
@@ -83,7 +148,7 @@ export async function downloadOrOpenWorkflowImages(opts: {
 
     if (chosen?.mediaUrl) {
       if (downloaded.length > 0) {
-        await new Promise((r) => window.setTimeout(r, 350));
+        await new Promise((r) => window.setTimeout(r, 35));
       }
       const slug = norm(chosen.title).replace(/\s+/g, '-').slice(0, 36) || 'referencia';
       await triggerDownload(chosen.mediaUrl, `2-referencia-${slug}.jpg`);

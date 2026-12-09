@@ -374,7 +374,7 @@
       'width:7px;height:7px;border-radius:50%;background:radial-gradient(circle,#fff3c4 0%,#d4af37 70%);box-shadow:0 0 10px #d4af37;flex-shrink:0;';
 
     const label = document.createElement('span');
-    label.textContent = 'Orbiex Copilot v2.6.6';
+    label.textContent = 'Orbiex Copilot v2.6.7';
     hudBadgeTextEl = label;
 
     wrap.appendChild(dot);
@@ -396,7 +396,7 @@
     if (!hudBadgeTextEl) return;
     hudBadgeTextEl.textContent = text;
     setTimeout(() => {
-      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.6.6';
+      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.6.7';
     }, 3200);
   }
 
@@ -978,7 +978,12 @@
       if (!isVisible(el)) continue;
       const role = (el.getAttribute?.('role') || '').toLowerCase();
       const cls = String(el.className || '');
-      if (role !== 'alert' && role !== 'status' && !/snack|toast|error|failed/i.test(cls) && el.childElementCount > 4) {
+      if (
+        role !== 'alert' &&
+        role !== 'status' &&
+        !/snack|toast|error|failed/i.test(cls) &&
+        (el.querySelectorAll ? el.querySelectorAll('*').length > 3 : el.childElementCount > 4)
+      ) {
         continue;
       }
       const rawTxt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -1339,7 +1344,51 @@
         }
       }
 
-      // Caminho 2 (Drag & Drop direto NO CHAT do Google Flow — tenta container externo se existir antes de editable ou fallback neles)
+      // Caminho 2 (Paste direto no campo editável do chat — canal isolado PROMPT_BOX_PASTE, zero duplo drop)
+      let didPaste = false;
+      if (editable) {
+        try {
+          simulateRealClick(editable);
+          if (typeof editable.focus === 'function') editable.focus();
+          await new Promise((r) => setTimeout(r, 25));
+          const dtPaste = new DataTransfer();
+          dtPaste.items.add(file);
+          editable.dispatchEvent(
+            new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clipboardData: dtPaste,
+            })
+          );
+          didPaste = true;
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 2600, baselineErrorMsgs);
+          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
+            return {
+              ok: false,
+              uploadRejectedByFlow: true,
+              fileName: file.name,
+              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
+            };
+          }
+          if (outcome === true) {
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            highlightElement(editable, '1 imagem colada no chat do Flow!');
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'paste',
+              fileName: file.name,
+              message: 'Imagem colada 1 única vez no chat do Google Flow.',
+            };
+          }
+        } catch {
+          /* segue para Drop */
+        }
+      }
+
+      // Caminho 3 (Drag & Drop direto NO CHAT do Google Flow — somente se paste não confirmou sinal)
       const scopedList = composerRoot ? collectElements(composerRoot) : all;
       const explicitDropZone = scopedList.find((el) => {
         const tag = (el.tagName || '').toLowerCase();
@@ -1367,7 +1416,7 @@
           if (editable) {
             simulateRealClick(editable);
             if (typeof editable.focus === 'function') editable.focus();
-            await new Promise((r) => setTimeout(r, 30));
+            await new Promise((r) => setTimeout(r, 25));
           }
           const r = dropTarget.getBoundingClientRect?.() || { left: 200, top: 500, width: 400, height: 80 };
           const clientX = Math.round(r.left + Math.max(8, (r.width || 40) / 2));
@@ -1391,7 +1440,7 @@
           const outcome = await waitForAttachmentIncrease(
             beforeCount,
             composerRoot,
-            seenOnOuter ? 2400 : 1000,
+            seenOnOuter ? 2600 : 1200,
             baselineErrorMsgs
           );
           if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
@@ -1420,50 +1469,6 @@
           if (dropTarget === editable && outerComposer && outerComposer !== editable && typeof outerComposer.removeEventListener === 'function') {
             outerComposer.removeEventListener('drop', watchOuterDrop);
           }
-        }
-      }
-
-      // Caminho 3 (Paste direto no campo de chat focado — só roda se drop não tiver atingido outerComposer)
-      let didPaste = false;
-      if (editable && !bubbledToOuter) {
-        try {
-          simulateRealClick(editable);
-          if (typeof editable.focus === 'function') editable.focus();
-          await new Promise((r) => setTimeout(r, 30));
-          const dtPaste = new DataTransfer();
-          dtPaste.items.add(file);
-          editable.dispatchEvent(
-            new ClipboardEvent('paste', {
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-              clipboardData: dtPaste,
-            })
-          );
-          didPaste = true;
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1400, baselineErrorMsgs);
-          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
-            return {
-              ok: false,
-              uploadRejectedByFlow: true,
-              fileName: file.name,
-              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
-            };
-          }
-          if (outcome === true) {
-            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
-            highlightElement(editable, '1 imagem colada no chat do Flow!');
-            return {
-              ok: true,
-              attached: true,
-              previewDetected: true,
-              method: 'paste',
-              fileName: file.name,
-              message: 'Imagem colada 1 única vez no chat do Google Flow.',
-            };
-          }
-        } catch {
-          /* segue */
         }
       }
 

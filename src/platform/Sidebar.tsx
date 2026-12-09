@@ -5,11 +5,23 @@ import { Logo } from './ui';
 import type { UserProfile } from './ProfileSettingsModal';
 import { getInitials } from './ProfileSettingsModal';
 
-function Item({ item, active, onClick }: { item: NavItem; active: boolean; onClick: () => void }) {
+function Item({
+  item,
+  active,
+  onClick,
+  onPrefetch,
+}: {
+  item: NavItem;
+  active: boolean;
+  onClick: () => void;
+  onPrefetch?: () => void;
+}) {
   const Icon = item.icon;
   return (
     <button
       onClick={onClick}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       aria-current={active ? 'page' : undefined}
       className={`group relative flex h-10 w-full items-center gap-3 rounded-xl px-3.5 text-[13px] font-medium transition-all duration-200 ${
         active
@@ -47,6 +59,7 @@ function Item({ item, active, onClick }: { item: NavItem; active: boolean; onCli
 export function Sidebar({
   view,
   onNavigate,
+  onPrefetch,
   open,
   onClose,
   profile,
@@ -56,6 +69,7 @@ export function Sidebar({
 }: {
   view: ViewId;
   onNavigate: (v: ViewId) => void;
+  onPrefetch?: (v: ViewId) => void;
   open: boolean;
   onClose: () => void;
   profile?: UserProfile;
@@ -133,6 +147,7 @@ export function Sidebar({
                       item={item}
                       active={view === item.id}
                       onClick={() => go(item.id)}
+                      onPrefetch={onPrefetch ? () => onPrefetch(item.id) : undefined}
                     />
                   ))}
                 </div>

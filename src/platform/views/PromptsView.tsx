@@ -86,7 +86,13 @@ function isDownloadableReference(item: PromptCard): boolean {
   return false;
 }
 
-export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
+export function PromptsView({
+  onUse,
+  isActive = true,
+}: {
+  onUse: (text: string) => void;
+  isActive?: boolean;
+}) {
   const { prompts, removeGlobalPrompt } = usePrompts();
   const isAdmin = isCurrentUserAdmin();
   const [activeFilter, setActiveFilter] = useState<PromptCategoryFilter>('Todos');
@@ -106,6 +112,25 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
   const [deleteToast, setDeleteToast] = useState<string | null>(null);
   const [activeModalPrompt, setActiveModalPrompt] = useState<AdminPromptCard | null>(null);
   const [modalCopied, setModalCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isActive) {
+      setActiveModalPrompt(null);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    const onSelectFilter = (ev: Event) => {
+      const cat = (ev as CustomEvent<{ category?: string }>).detail?.category;
+      if (cat && ([...ROW_1_FILTERS, ...ROW_2_FILTERS] as readonly string[]).includes(cat)) {
+        setActiveFilter(cat as PromptCategoryFilter);
+        const sec = document.getElementById('prompts-filters-section');
+        sec?.scrollIntoView({ behavior: 'instant', block: 'start' });
+      }
+    };
+    window.addEventListener('orbiex:select-prompt-filter', onSelectFilter);
+    return () => window.removeEventListener('orbiex:select-prompt-filter', onSelectFilter);
+  }, []);
 
   const handleDeletePrompt = async (id: string, title: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -127,7 +152,7 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
 
   // Lock body scroll when modal is open
   useEffect(() => {
-    if (activeModalPrompt) {
+    if (isActive && activeModalPrompt) {
       const orig = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
@@ -250,7 +275,7 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
   }, [prompts, favorites]);
 
   return (
-    <div className="mvz-fade-up pb-16">
+    <div className="pb-16">
       {/* ────────────────────────────────────────────────────────────
           1. ELEMENTO VISUAL HERO BANNER (Luxo Tech Black & Dourado)
       ──────────────────────────────────────────────────────────── */}
@@ -421,7 +446,7 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
       {/* ────────────────────────────────────────────────────────────
           3. FILTROS EM DUAS LINHAS (Fiel ao print do usuário)
       ──────────────────────────────────────────────────────────── */}
-      <div className="mb-8 space-y-3">
+      <div data-prompt-filters-bar="1" className="mb-8 space-y-3">
         {/* Linha 1 de Filtros */}
         <div className="mvz-scroll flex items-center gap-2 overflow-x-auto pb-1">
           {ROW_1_FILTERS.map((cat) => {
@@ -430,6 +455,10 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
             return (
               <button
                 key={cat}
+                type="button"
+                data-prompt-filter={cat}
+                aria-label={`Filtro ${cat}`}
+                aria-pressed={isActive}
                 onClick={() => setActiveFilter(cat)}
                 className={`shrink-0 flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[12px] font-semibold transition ${
                   isActive
@@ -462,6 +491,10 @@ export function PromptsView({ onUse }: { onUse: (text: string) => void }) {
             return (
               <button
                 key={cat}
+                type="button"
+                data-prompt-filter={cat}
+                aria-label={`Filtro ${cat}`}
+                aria-pressed={isActive}
                 onClick={() => setActiveFilter(cat)}
                 className={`shrink-0 flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[12px] font-semibold transition ${
                   isActive

@@ -31,7 +31,7 @@ import { openCopilotInstallModal } from '../PermissionsOnboardingModal';
 import { copyText, getAgentClipboard, setAgentClipboard } from '../clipboard';
 import { downloadOrOpenWorkflowImages } from '../voiceMediaHelper';
 import { prefetchProductsCatalog } from '../productsStore';
-import { prefetchPromptsCatalog } from '../promptsStore';
+import { prefetchPromptsCatalog, resolvePromptFilterCategory } from '../promptsStore';
 import {
   attachImageRecordToFlow,
   copyLocalImageToClipboard,
@@ -235,7 +235,7 @@ const VOICE_TOOLS = [
       {
         name: 'open_destination',
         description:
-          'Abre uma aba interna da plataforma Orbiex OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.) OU abre o Finder / pasta Downloads no computador (target="finder"). Use ESTA função (e NUNCA start_video_workflow) quando o usuário pedir apenas para abrir ou ir ao Google Flow ("abre o Google Flow", "vai no Flow"). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
+          'Abre uma aba interna da plataforma Orbiex, aplica um filtro de categoria dentro da Biblioteca de Prompts (ex.: target="filtro POV", target="filtro Cabide") OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.) OU abre o Finder / pasta Downloads no computador (target="finder"). Use ESTA função (e NUNCA start_video_workflow) quando o usuário pedir apenas para abrir ou ir ao Google Flow ("abre o Google Flow", "vai no Flow"). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -271,7 +271,7 @@ const VOICE_TOOLS = [
       {
         name: 'click_element_on_page',
         description:
-          'Enxerga a tela e clica em qualquer botão, ícone, card, aba, chat ou link — TANTO dentro da própria plataforma Orbiex (ex.: "Gerar Headlines", "Analisar Produto", botão de um produto, aba do menu lateral) QUANTO no site externo aberto (Google Flow, Kling, TikTok). O usuário pode descrever pelo nome, pela função ("o botão de gerar", "o primeiro produto") ou pela posição ("o chat do canto inferior direito").',
+          'Enxerga a tela e clica em qualquer botão, ícone, filtro de categoria (ex.: "Filtro POV", "Filtro Cabide", "Animações" na Biblioteca de Prompts), card, aba, chat ou link — TANTO dentro da própria plataforma Orbiex (ex.: "Gerar Headlines", "Analisar Produto", botão de um produto, aba do menu lateral, filtro da biblioteca de prompts) QUANTO no site externo aberto (Google Flow, Kling, TikTok). O usuário pode descrever pelo nome, pela função ("o botão de gerar", "o primeiro produto") ou pela posição ("o chat do canto inferior direito").',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -455,9 +455,11 @@ const VOICE_TOOLS = [
 function resolveVoiceDestination(
   rawTarget: string,
   customUrl?: string,
-  searchQuery?: string
+  searchQuery?: string,
+  currentIsPrompts?: boolean
 ):
   | { kind: 'internal'; viewId: ViewId; label: string }
+  | { kind: 'prompt_filter'; filterCategory: string; label: string }
   | { kind: 'focus_orbiex'; label: string }
   | { kind: 'return_previous'; label: string }
   | { kind: 'open_downloads_folder'; label: string }
@@ -561,6 +563,15 @@ function resolveVoiceDestination(
   }
   if (t.includes('support') || t.includes('suporte')) {
     return { kind: 'internal', viewId: 'support', label: 'Suporte Orbiex' };
+  }
+
+  // 1B. Filtros de categoria da Biblioteca de Prompts (ex.: "filtro POV", "aba POV", "POV", "filtro Cabide")
+  const explicitSite = /\b(tiktok|youtube(?!\s+create)|google|flow|veo|kling|capcut|canva|instagram|whatsapp|shopee|amazon|mercado|chatgpt)\b/.test(t);
+  if (!explicitSite) {
+    const filterCat = resolvePromptFilterCategory(t, { allowShortStandalones: true, currentIsPrompts });
+    if (filterCat) {
+      return { kind: 'prompt_filter', filterCategory: filterCat, label: `Filtro ${filterCat}` };
+    }
   }
 
   // 2. Ferramentas Externas & Sites (com Deep Links diretos para criação quando disponível)
@@ -719,6 +730,9 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 NAVEGAÇÃO DENTRO DA PRÓPRIA ORBIEX (MUITO IMPORTANTE):
   - Você continua ativo e ouvindo enquanto o usuário navega pela Orbiex: ao abrir uma aba interna, a esfera vira um mini-painel no canto da tela e a conversa segue normalmente. NUNCA diga que a conversa vai encerrar.
   - Se pedir para baixar só a imagem ("baixa a imagem", "baixa a foto do produto"), chame download_workflow_images imediatamente com includeBothPair=false (só passe includeBothPair=true quando ele pedir "as duas imagens" / "produto e influenciadora").
+  - FILTROS DA BIBLIOTECA DE PROMPTS (OBRIGATÓRIO):
+    * Sempre que o usuário disser "vai no filtro POV", "clica no filtro POV", "filtro POV", "filtro de Cabide", "coloca no filtro Animações", etc., ele está falando do botão de filtro de categoria DENTRO da Biblioteca de Prompts da Orbiex!
+    * Chame IMEDIATAMENTE click_element_on_page(buttonText="Filtro POV", surface="orbiex") (ou open_destination(target="filtro POV")). NUNCA pesquise no Google e NUNCA abra o Google Flow por causa da palavra "POV" quando ele pedir "filtro"!
   - Abas internas (use open_destination com resposta imediata — ex.: "vai na aba de produtos" -> open_destination(target="products") no mesmo instante!): home, journey (Minha Jornada), products (Produtos Campeões), product_score (Score de Produto), store_score (Score Lojista), scanner, hooks, headlines, prompt_gen (Gerador de Prompts), prompts (Biblioteca), motion (Extrator de Movimentos), turbo, antirestriction, members (Área de Membros/aulas), support, agent (Agente).
   - Depois de abrir uma aba, você pode clicar, digitar e copiar dentro dela com click_element_on_page, type_text_on_page e copy_from_page (surface "orbiex"). Ex.: "abre headlines, digita shorts modelador e clica em gerar" = open_destination + type_text_on_page + click_element_on_page em sequência.
   - O usuário NÃO precisa dizer o nome exato do botão: passe a descrição dele ("o botão de gerar", "o primeiro produto", "o chat da direita embaixo") e a posição em spatialHint. O sistema enxerga a tela e escolhe o elemento certo.
@@ -1309,6 +1323,30 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               return now;
             };
 
+            const applyPromptFilterOnOrbiex = async (filterCat: string) => {
+              lastSurfaceRef.current = 'orbiex';
+              if (currentViewRef.current !== 'Biblioteca de Prompts') {
+                onNavigateRef.current?.('prompts');
+                currentViewRef.current = 'Biblioteca de Prompts';
+              }
+              prefetchPromptsCatalog();
+              setCompact(true);
+              if (document.visibilityState !== 'visible') {
+                void hasExtension().then((ok) => {
+                  if (ok) void copilotFocusOrbiex();
+                });
+              }
+              window.dispatchEvent(new CustomEvent('orbiex:select-prompt-filter', { detail: { category: filterCat } }));
+              await new Promise((r) => window.setTimeout(r, 16));
+              const clickRes = await orbiexSmartAction({
+                actionType: 'click',
+                target: `Filtro ${filterCat}`,
+                userInstruction: `Clicar no botão de filtro ${filterCat} dentro da Biblioteca de Prompts`,
+                currentViewLabel: 'Biblioteca de Prompts',
+              });
+              return clickRes;
+            };
+
             // Executa APENAS o(s) comando(s) realmente pedido(s) pelo usuário nesta fala!
             for (const call of msg.toolCall.functionCalls as any[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
               const fnName = String(call?.name || '');
@@ -1491,9 +1529,20 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                 // 0D. Consulta rápida de produtos, formatos ou prompts disponíveis
                 if (fnName === 'list_products_or_prompts') {
+                  const catArg = args.categoryFilter ? String(args.categoryFilter) : '';
+                  const spokenFilterNow = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
+                  const inferredCat = resolvePromptFilterCategory(catArg || spokenFilterNow, {
+                    allowShortStandalones: false,
+                    currentIsPrompts: currentViewRef.current === 'Biblioteca de Prompts',
+                  });
+                  if (inferredCat && /\b(filtro|filtrar|clica|vai|va|aba|poe|coloca)\b/i.test(spokenFilterNow)) {
+                    setActionBanner({ label: `Aplicando filtro ${inferredCat}...`, openedAuto: true });
+                    window.setTimeout(() => setActionBanner(null), 1600);
+                    await applyPromptFilterOnOrbiex(inferredCat);
+                  }
                   const summary = await listProductsOrPromptsForVoice({
                     kind: String(args.kind || 'products'),
-                    categoryFilter: args.categoryFilter ? String(args.categoryFilter) : undefined,
+                    categoryFilter: catArg || inferredCat || undefined,
                   });
                   reply(summary);
                   continue;
@@ -1504,6 +1553,24 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   const btnName = String(args.buttonText || '').trim();
                   const spatialHint = String(args.spatialHint || '').trim();
                   const userInstruction = String(args.userInstruction || '').trim();
+                  const targetSurface = resolveSurface(args.surface);
+                  if (targetSurface === 'orbiex') {
+                    const matchedPromptFilter = resolvePromptFilterCategory(`${btnName} ${userInstruction}`, {
+                      allowShortStandalones: currentViewRef.current === 'Biblioteca de Prompts',
+                      currentIsPrompts: currentViewRef.current === 'Biblioteca de Prompts',
+                    });
+                    if (matchedPromptFilter) {
+                      setActionBanner({ label: `Filtro ${matchedPromptFilter}...`, openedAuto: true });
+                      window.setTimeout(() => setActionBanner(null), 1600);
+                      const fRes = await applyPromptFilterOnOrbiex(matchedPromptFilter);
+                      reply(
+                        fRes.ok
+                          ? `Filtro "${matchedPromptFilter}" ativado na Biblioteca de Prompts.`
+                          : `Abri a Biblioteca de Prompts e selecionei o filtro "${matchedPromptFilter}".`
+                      );
+                      continue;
+                    }
+                  }
                   if (/\b(novo\s*projeto|new\s*project|criar\s*projeto|create\s*project)\b/i.test(btnName)) {
                     const spokenClick = await waitTranscriptionIfEmpty();
                     const openedFlowJustNow = Date.now() - lastOpenedFlowAtRef.current < 4500;
@@ -1861,10 +1928,27 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   continue;
                 }
 
-                // 6B. Abrir OU Retornar ao Destino (aba interna da Orbiex ou site externo sem duplicar!)
+                // 6B. Abrir OU Retornar ao Destino (aba interna da Orbiex, filtro de prompts ou site externo sem duplicar!)
                 if (fnName === 'open_destination') {
                   prevExternalClick = false;
-                  const dest = resolveVoiceDestination(args.target, args.customUrl, args.searchQuery);
+                  const dest = resolveVoiceDestination(
+                    args.target,
+                    args.customUrl,
+                    args.searchQuery,
+                    currentViewRef.current === 'Biblioteca de Prompts'
+                  );
+
+                  if (dest.kind === 'prompt_filter') {
+                    setActionBanner({ label: `Abrindo filtro ${dest.filterCategory}...`, openedAuto: true });
+                    window.setTimeout(() => setActionBanner(null), 1600);
+                    const fRes = await applyPromptFilterOnOrbiex(dest.filterCategory);
+                    reply(
+                      fRes.ok
+                        ? `Filtro "${dest.filterCategory}" selecionado dentro da Biblioteca de Prompts.`
+                        : `Abri a Biblioteca de Prompts no filtro "${dest.filterCategory}".`
+                    );
+                    continue;
+                  }
 
                   if (dest.kind === 'open_downloads_folder') {
                     if (await hasExtension()) {

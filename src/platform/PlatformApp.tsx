@@ -101,6 +101,7 @@ export default function PlatformApp() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceHistory, setVoiceHistory] = useState<VoiceTurn[]>([]);
   const [keepProductsAlive, setKeepProductsAlive] = useState<boolean>(() => fromHash() === 'products');
+  const [keepPromptsAlive, setKeepPromptsAlive] = useState<boolean>(() => fromHash() === 'prompts');
   useEffect(
     () =>
       onVoiceOpenRequest(() => {
@@ -148,6 +149,7 @@ export default function PlatformApp() {
   const navigate = useCallback((v: ViewId) => {
     if (v === 'adm' && !isAdminEmail(getLoggedUserEmail())) return;
     if (v === 'products') setKeepProductsAlive(true);
+    if (v === 'prompts') setKeepPromptsAlive(true);
     setView(v);
     window.location.hash = `#/${v}`;
     document.getElementById('mvz-main')?.scrollTo({ top: 0 });
@@ -174,15 +176,19 @@ export default function PlatformApp() {
       if (v === 'products') setKeepProductsAlive(true);
     } else if (v === 'prompts') {
       prefetchPromptsCatalog();
+      setKeepPromptsAlive(true);
     }
   }, []);
 
-  // Pré-carrega catálogo global e aquece aba Produtos em segundo plano logo após autenticar
+  // Pré-carrega catálogo global e aquece abas Produtos e Prompts em segundo plano logo após autenticar
   useEffect(() => {
     if (!isAuthenticated || showingInstructions) return;
     prefetchProductsCatalog();
     prefetchPromptsCatalog();
-    const timer = window.setTimeout(() => setKeepProductsAlive(true), 450);
+    const timer = window.setTimeout(() => {
+      setKeepProductsAlive(true);
+      setKeepPromptsAlive(true);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [isAuthenticated, showingInstructions]);
 
@@ -355,7 +361,11 @@ export default function PlatformApp() {
             {view === 'product' && <ProductScoreView onUseInAgent={useInAgent} />}
             {view === 'store' && <StoreScoreView onUseInAgent={useInAgent} />}
             {view === 'scanner' && <ScannerView onUseInAgent={useInAgent} />}
-            {view === 'prompts' && <PromptsView onUse={useInAgent} />}
+            {keepPromptsAlive && (
+              <div className={view === 'prompts' ? 'contents' : 'hidden'}>
+                <PromptsView onUse={useInAgent} isActive={view === 'prompts'} />
+              </div>
+            )}
             {view === 'prompt-gen' && <PromptGeneratorView onUseInAgent={useInAgent} onNavigate={navigate} />}
             {view === 'antirestriction' && <AntiRestrictionView />}
             {view === 'headlines' && <HeadlinesView onUse={useInAgent} />}

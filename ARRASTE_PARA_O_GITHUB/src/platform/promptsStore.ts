@@ -25,6 +25,62 @@ export const PROMPT_CATEGORIES = [
   'No Face',
 ] as const;
 
+export const PROMPT_FILTER_CATEGORIES = ['Todos', ...PROMPT_CATEGORIES, 'Favoritos'] as const;
+
+function normPromptFilterText(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Resolve um termo falado (ex.: "vai no filtro POV", "filtro de Cabide", "Mirror No Face") para a categoria exata da Biblioteca de Prompts. */
+export function resolvePromptFilterCategory(
+  raw: string,
+  opts?: { allowShortStandalones?: boolean; currentIsPrompts?: boolean }
+): string | null {
+  const n = normPromptFilterText(raw);
+  if (!n) return null;
+
+  const hasFilterWord = /\b(filtro|filtrar|categoria|aba)\b/.test(n);
+  const stripped = n
+    .replace(/\b(filtro|filtrar|categoria|aba|botao|clica|clicar|vai|va|ir|entra|entrar|coloca|colocar|poe|para|no|na|em|de|do|da|os|as|o|a)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const q = stripped || n;
+
+  const directAliases: Array<[RegExp, string, boolean]> = [
+    [/\bmirror no face\b|\bespelho sem rosto\b/, 'Mirror No Face', true],
+    [/\byoutube create\b/, 'YouTube Create', true],
+    [/\bno face\b|\bsem rosto\b/, 'No Face', true],
+    [/\bone prompt\b|\bum prompt\b/, 'One Prompt', true],
+    [/\bplus size\b/, 'Plus Size', false],
+    [/\bboomerang\b|\bbumerangue\b/, 'Boomerang', true],
+    [/\bcabide\b/, 'Cabide', true],
+    [/\bpov\b/, 'POV', true],
+    [/\binfluenciador(a|as|es)?\b/, 'Influenciadoras', true],
+    [/\btroca(s)?\b/, 'Trocas', false],
+    [/\banimac(ao|oes)\b/, 'Animações', true],
+    [/\bambiente(s)?\b|\bcenario(s)?\b/, 'Ambientes', false],
+    [/\bfavorito(s)?\b/, 'Favoritos', true],
+    [/\byoutube\b/, 'YouTube Create', false],
+    [/\bimagen(s|)\b/, 'Imagens', false],
+    [/\btodos?\b|\btudo\b/, 'Todos', false],
+  ];
+
+  for (const [rx, cat, safeWithoutFilterWord] of directAliases) {
+    if (rx.test(q) || rx.test(n)) {
+      if (hasFilterWord || opts?.currentIsPrompts || (opts?.allowShortStandalones !== false && safeWithoutFilterWord)) {
+        return cat;
+      }
+    }
+  }
+  return null;
+}
+
 const GLOBAL_CACHE_KEY = 'orbiex_global_prompts_cache_v1';
 const GLOBAL_HIDDEN_CACHE_KEY = 'orbiex_global_hidden_prompts_v1';
 const EVENT_KEY = 'orbiex_prompts_updated';

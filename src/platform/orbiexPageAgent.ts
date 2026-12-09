@@ -143,6 +143,9 @@ function iconHint(el: HTMLElement): string {
 
 /** Contexto do card/seção onde o elemento está (ex.: Card 1 · título do prompt, nome do produto) */
 function cardContext(el: HTMLElement): string {
+  if (el.hasAttribute('data-prompt-filter') || el.closest('[data-prompt-filters-bar]')) {
+    return 'Filtro da Biblioteca de Prompts';
+  }
   const explicitCard = el.closest('[data-card-context]') as HTMLElement | null;
   if (explicitCard) {
     const attr = explicitCard.getAttribute('data-card-context') || '';
@@ -202,18 +205,21 @@ export function scanOrbiexScreen(): OrbiexScreenElement[] {
     const parentClickable = el.parentElement?.closest('button, a, [role="button"]') as HTMLElement | null;
     if (!editable && parentClickable && parentClickable !== el && !isInsideVoiceUI(parentClickable)) continue;
     const rect = el.getBoundingClientRect();
+    const isFilterChip = el.hasAttribute('data-prompt-filter') || Boolean(el.closest('[data-prompt-filters-bar]'));
     if (rect.width > vw * 0.95 && rect.height > vh * 0.8) continue;
-    if (rect.bottom < -vh * 1.2 || rect.top > vh * 2.2) continue; // limite de alcance
+    if (!isFilterChip && (rect.bottom < -vh * 1.2 || rect.top > vh * 2.2)) continue; // limite de alcance
     seen.add(el);
     picked.push({ el, editable, rect });
   }
 
-  // ordem de leitura: visíveis primeiro (topo→base), depois fora da tela
+  // ordem de leitura: visíveis e chips de filtro primeiro (topo→base), depois fora da tela
   picked.sort((a, b) => {
-    const aOn = a.rect.bottom > 0 && a.rect.top < vh ? 0 : 1;
-    const bOn = b.rect.bottom > 0 && b.rect.top < vh ? 0 : 1;
+    const aChip = a.el.hasAttribute('data-prompt-filter') ? 0 : 1;
+    const bChip = b.el.hasAttribute('data-prompt-filter') ? 0 : 1;
+    const aOn = aChip === 0 || (a.rect.bottom > 0 && a.rect.top < vh) ? 0 : 1;
+    const bOn = bChip === 0 || (b.rect.bottom > 0 && b.rect.top < vh) ? 0 : 1;
     if (aOn !== bOn) return aOn - bOn;
-    return a.rect.top - b.rect.top || a.rect.left - b.rect.left;
+    return aChip - bChip || a.rect.top - b.rect.top || a.rect.left - b.rect.left;
   });
 
   const out: OrbiexScreenElement[] = [];
@@ -296,8 +302,33 @@ function localScore(el: OrbiexScreenElement, input: OrbiexActionInput, anyModalO
   const q = norm(`${input.target}`);
   if (!q) return 0;
   let score = 0;
+
+  const isFilterChip =
+    (el.context || '').includes('Filtro da Biblioteca de Prompts') ||
+    el.label
+      .split('|')
+      .some((part) => norm(part).startsWith('filtro '));
+  const cleanedFilterQ = q
+    .replace(/\b(filtro|filtrar|categoria|aba|botao|clica|clicar|vai|va|ir|para|no|na|em|de|do|da|os|as|o|a)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const wantsFilter =
+    /\b(filtro|filtrar|categoria)\b/.test(norm(`${input.target} ${input.userInstruction || ''}`)) || isFilterChip;
+
+  if (isFilterChip && cleanedFilterQ) {
+    const parts = el.label.split('|').map((p) => norm(p).replace(/^filtro\s+/, '').trim());
+    if (parts.some((p) => p === cleanedFilterQ)) {
+      score += 180;
+    } else if (parts.some((p) => p.includes(cleanedFilterQ) || cleanedFilterQ.includes(p))) {
+      score += 120;
+    }
+  }
+  if (wantsFilter && !isFilterChip && /\b(copiar|excluir)\b/.test(meta)) {
+    score -= 85;
+  }
+
   if (meta.includes(q)) score += 90;
-  const qTokens = q.split(' ').filter((t) => t.length > 2);
+  const qTokens = (cleanedFilterQ || q).split(' ').filter((t) => t.length > 2);
   const hits = qTokens.filter((t) => meta.includes(t)).length;
   score += hits * 18;
   for (const group of SYNONYMS) {
@@ -412,8 +443,11 @@ async function clickAndCaptureClipboard(btn: HTMLElement): Promise<string> {
 
 async function executeOn(el: HTMLElement, input: OrbiexActionInput): Promise<OrbiexActionResult> {
   const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  await wait(240);
+  const rectNow = el.getBoundingClientRect();
+  const inViewport = rectNow.top >= 0 && rectNow.bottom <= window.innerHeight;
+  if (!inViewport) {
+    el.scrollIntoView({ behavior: 'instant', block: 'center' });
+  }
 
   if (input.actionType === 'type') {
     let field = el;

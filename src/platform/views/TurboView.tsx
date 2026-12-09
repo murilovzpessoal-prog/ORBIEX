@@ -611,9 +611,12 @@ export function TurboView({ onUse }: { onUse?: (prompt: string) => void }) {
     const memoryKey = `turbo:${currentMascot.name}:${userIdea.trim().toLowerCase().slice(0, 80)}`;
     const localPack = buildDynamicTurboPack(currentMascot, userIdea, episodeTitle, plotTwist, ctaType);
 
-    const aiRequest = fetch('/api/generate-prompt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const aiRequest = import('../authSession')
+      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
+      .then((headers) =>
+        fetch('/api/generate-prompt', {
+          method: 'POST',
+          headers,
       body: JSON.stringify({
         mode: 'turbo',
         mascotName: currentMascot.name,
@@ -628,6 +631,7 @@ export function TurboView({ onUse }: { onUse?: (prompt: string) => void }) {
         avoid: getGenMemory(memoryKey),
       }),
     })
+      )
       .then(async (res) => {
         if (!res.ok) return null;
         const json = await res.json();

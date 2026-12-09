@@ -91,6 +91,12 @@ export function LoginView({ onLogin }: LoginViewProps) {
             return;
           }
           verifiedAuthorized = true;
+          if (json.sessionToken || json.accessToken) {
+            try {
+              const { saveAiSessionTokens } = await import('../authSession');
+              saveAiSessionTokens(json.sessionToken, json.accessToken);
+            } catch {}
+          }
           if (json.name && cleanName.length < 2) {
             resolvedName = json.name;
           }
@@ -259,6 +265,12 @@ export function LoginView({ onLogin }: LoginViewProps) {
           password: authPassToTry,
         });
         if (signInData?.user) {
+          if (signInData.session?.access_token) {
+            try {
+              const { saveAiSessionTokens } = await import('../authSession');
+              saveAiSessionTokens(undefined, signInData.session.access_token);
+            } catch {}
+          }
           const metaName =
             signInData.user.user_metadata?.full_name ||
             signInData.user.user_metadata?.display_name ||

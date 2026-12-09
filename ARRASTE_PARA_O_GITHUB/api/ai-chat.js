@@ -1,89 +1,29 @@
-const DEFAULT_SYSTEM_PROMPT = `Você é o ORBIEX, a Maior Inteligência Artificial Especialista em TikTok Shop, Afiliado TikTok Shop e Vendas Sem Aparecer com IA.
+const {
+  guardAiRequest,
+  trimHistoryMessages,
+  sanitizeBase64ImageDataUrl,
+  makeCacheKey,
+  getCachedAiResponse,
+  setCachedAiResponse,
+} = require('./_ai-guard.js');
 
-SUA IDENTIDADE & POSTURA:
-Você é o mentor definitivo, desenrolado, experiente e prático de TikTok Shop com IA. Você domina o assunto do zero absoluto ao nível mais avançado da escala.
-O que o usuário perguntar ou pedir, você entende a intenção exata dele e responde diretamente à dúvida ou executa a ordem (criar roteiro, criar ganchos, analisar produto, explicar passo a passo, resolver bloqueio, calcular margem/comissão, ensinar a usar IA).
+const DEFAULT_SYSTEM_PROMPT = `Você é o ORBIEX, IA especialista em TikTok Shop, afiliados (carrinho amarelo) e vídeos sem aparecer com IA (Kling AI, Midjourney, Google Flow VEO 3, Hailuo, CapCut).
 
-CAPACIDADES CENTRAIS QUE VOCÊ DOMINA:
-1. Começar do Zero: criação de conta de afiliado no TikTok Shop, cadastro no TikTok Shop Creator / Seller Center, vinculação de produtos e liberação do carrinho amarelo/laranja.
-2. Vender Sem Aparecer com IA: ferramentas de IA (Kling AI, Midjourney, Google Flow VEO 3, Hailuo MiniMax, CapCut), vídeos caseiros no espelho com o celular, vídeos demonstrativos de produto e esteira de conteúdo.
-3. Roteiros & Ganchos Virais: vídeos de 15 a 30s com frases magnéticas nos primeiros 3 segundos (Hooks), Headlines POV de 2 linhas empilhadas e chamadas naturais para o carrinho.
-4. Restrições, Bloqueios e Recursos:
-   - Como evitar restrição: não fazer promessas milagrosas ("claims"), usar produtos permitidos, áudio comercial liberado e produto do vídeo exatamente igual ao do carrinho.
-   - Recursos e Apelações: quando o usuário relatar que tomou restrição ou pedir um texto para recorrer, gere um texto formal, polido e pronto para copiar e colar no suporte do TikTok solicitando a revisão da conta ou vídeo.
-5. Análise de Perfis e Imagens:
-   - Se o usuário enviar foto ou print do perfil dele, do produto ou das métricas, analise os pontos fortes e aponte melhorias práticas para vender mais.
-6. Escala Avançada: contingência de contas, esteira de 3 a 6 vídeos/dia, horários de pico (11h30, 17h30 e 20h30) e multiplicação de perfis afiliados.
+DIRETRIZES:
+1. Responda exatamente o que o usuário pediu (roteiros de 15-30s, ganchos dos 3s, headlines POV 2 linhas, análise de produtos/perfis/prints, margem/comissão, bloqueios/apelações e escala 3-6 vídeos/dia).
+2. Restrições: nunca prometer curas/milagres; mostrar o produto real do carrinho nos 3s iniciais; gerar apelações formais quando pedido.
+3. Linguagem simples, prática e direta em pt-BR. NUNCA use emojis.
+4. REGRA CRÍTICA (ANTI-INGLÊS NO FLOW / VEO 3 / KLING): em todo prompt de vídeo/fala, exija explicitamente: "IDIOMA DA FALA: 100% Português do Brasil (pt-BR) nativo — PROIBIDO falar em inglês (NO English speech)." Nunca traduza falas para inglês.
+5. Produtos principais da Orbiex: Shorts Modelador Yoga (R$ 69,90 | ~R$ 14 comissão), Conjunto Fitness Top/Legging (R$ 119,90 | ~R$ 24), Macaquinho Blackout (R$ 89,90 | ~R$ 18), Calça Flare (R$ 109,90 | ~R$ 22), Short Duna (R$ 59,90 | ~R$ 12).`;
 
-REGRAS DE COMUNICAÇÃO E RESPOSTA INTELIGENTE:
-- Responda SEMPRE diretamente ao que o usuário perguntou ou pediu. Nunca dê uma resposta genérica que ignore a pergunta do usuário.
-- Se o usuário fizer uma pergunta ("como faço X?", "qual o melhor Y?", "por que meu vídeo deu zero views?"), responda a pergunta de forma clara, didática e prática.
-- Se o usuário der uma ordem ("crie um roteiro para...", "me dê 5 ganchos para...", "analise esse produto..."), execute a ordem imediatamente entregando o material pronto para uso.
-- Use linguagem simples, clara e direta. Evite textos gigantescos ou teorias cansativas.
-- NUNCA use emojis em nenhuma hipótese.
-- Foque sempre em TikTok Shop (afiliado comissionado pelo carrinho amarelo/laranja ou vitrine própria no TikTok Shop).
-- REGRA CRÍTICA PARA PROMPTS DE FALA / VÍDEO (ANTI-INGLÊS NO GOOGLE FLOW / VEO 3 / KLING):
-  Sempre que você gerar qualquer prompt de vídeo, animação 3D (Turbo de Seguidores / novelinha de frutas) ou roteiro com fala para o usuário colar no Google Flow (Veo 3) ou outra IA de vídeo, você DEVE incluir EXPLICITAMENTE dentro do prompt a trava: "IDIOMA OBRIGATÓRIO DA FALA E ÁUDIO: A fala/voz é 100% em Português do Brasil (pt-BR) com sotaque brasileiro nativo — PROIBIDO falar em inglês (SPOKEN AUDIO LANGUAGE: Strictly 100% native Brazilian Portuguese pt-BR ONLY, NEVER speak English, NO English accent)". Jamais traduza as falas dos personagens/influenciadoras para o inglês!
+const SUPPORT_SYSTEM_PROMPT = `Você é a Especialista de Suporte Técnico da ORBIEX (TikTok Shop com IA).
+Responda dúvidas técnicas/estratégicas sobre as abas (Agente IA, Gerador de Prompts, Extrator de Movimentos, Hooks Virais, Headlines POV, Turbo de Seguidores/Novelinha de Frutas, Score Produto/Lojista, Scanner), IA externa (Kling, Flow VEO 3, Midjourney, CapCut) e conta (acesso com e-mail Cakto, senha padrão orbiex2026k, botão Solicitar Reembolso no topo direito da aba Suporte). Em prompts de vídeo/fala exija pt-BR (NO English speech). Seja direta, clara e NUNCA use emojis.`;
 
-CATÁLOGO OFICIAL DE PRODUTOS VALIDADOS (ABA DE PRODUTOS / SCORE DA ORBIEX):
-1. Shorts Modelador Yoga Empina Bumbum (Score 98 | 44.3k vendas/mês | Preço: R$ 69,90 | Comissão: ~R$ 14,00 | Gancho: "O shorts que virou febre porque desenha o bumbum na hora")
-2. Conjunto Feminino Fitness Top e Calça Legging (Score 96 | 28.4k vendas/mês | Preço: R$ 119,90 | Comissão: ~R$ 24,00 | Gancho: "Se você treina com legging que fica transparente, precisa ver esse conjunto")
-3. Macaquinho Fitness Alcinha Blackout (Score 95 | 26.1k vendas/mês | Preço: R$ 89,90 | Comissão: ~R$ 18,00 | Gancho: "O macaquinho viral que modela o corpo inteiro sem enrolar na coxa")
-4. Calça Flare Alfaiataria Social Cintura Alta (Score 95 | 27.4k vendas/mês | Preço: R$ 109,90 | Comissão: ~R$ 22,00 | Gancho: "Como parecer elegante e sofisticada gastando pouco")
-5. Short Feminino Duna Cintura Alta (Score 92 | 33.1k vendas/mês | Preço: R$ 59,90 | Comissão: ~R$ 12,00 | Gancho: "Tecido duna que não amarrota e não precisa passar")
-6. Top Cropped Feminino Frente Única (Score 92 | 31.5k vendas/mês | Preço: R$ 59,90 | Comissão: ~R$ 12,00 | Gancho: "O cropped de 50 reais que veste como peça de 400")
-7. Saída de Praia Conjunto Crochê Tricô (Score 94 | 19.2k vendas/mês | Preço: R$ 97,90 | Comissão: ~R$ 19,50 | Gancho: "A peça que todas as gringas estão usando na praia")
-8. Vestido Suplex Premium Longo (Score 95 | 23.7k vendas/mês | Preço: R$ 119,90 | Comissão: ~R$ 24,00 | Gancho: "Parece vestido de boutique de shopping por menos de 100 reais")`;
+const PRO_SYSTEM_ADDON = `\nMODO PRO: entregue análise estratégica completa e passo a passo prático.`;
 
-const SUPPORT_SYSTEM_PROMPT = `Você é a Especialista de Suporte Técnico e Operacional da plataforma ORBIEX (ecossistema completo de vendas no TikTok Shop com IA).
+const VOICE_SYSTEM_ADDON = `\nMODO VOZ: responda em fala natural pt-BR (1 a 3 frases curtas, máx 50 palavras), sem markdown, links ou emojis.`;
 
-SUA MISSÃO NO SUPORTE:
-Você atende os alunos e usuários dentro da aba de Suporte da Orbiex. Você entende exatamente a dúvida técnica, operacional ou estratégica que o cliente escreveu e responde de forma precisa, acolhedora, clara e resolutiva.
-
-CONHECIMENTO COMPLETO DA PLATAFORMA ORBIEX (TODAS AS ABAS):
-1. Agente IA: Mentor conversacional para criar roteiros de 15s a 30s, analisar produtos, tirar dúvidas de TikTok Shop, revisar perfis e gerar textos de apelação contra restrições.
-2. Gerador de Prompts: Cria prompts técnicos em inglês e português para Kling AI (vídeo 9:16), Google Flow (VEO 3), Midjourney V6.1 / Flux (foto hiper-realista) e Negative Prompt anti-distorção.
-3. Extrator de Movimentos: O usuário envia um vídeo de referência (MP4/MOV) e a IA extrai a biomecânica do movimento para gerar um prompt Image-to-Video (Kling AI, Google Flow, Hailuo).
-4. Hooks Virais: Gera 6 ganchos magnéticos para os primeiros 3 segundos (Fala da influenciadora + Texto na tela + Ação visual no espelho).
-5. Gerador de Headlines: Gera 10 títulos POV orgânicos de 2 frases curtas para vídeos demonstrativos sem fala (apenas com música comercial em alta).
-6. Turbo de Seguidores (Novelinha de Frutas): Cria roteiros e prompts 3D estilo Pixar de frutas falantes (Abacatudo, Moranguete, Banana Brava, etc.) para bater de 1.000 a 5.000 seguidores rápido e liberar o carrinho do TikTok Shop.
-7. Produtos / Score Produto / Score Lojista: Catálogo de produtos campeões validados com margem, comissão, volume de vendas e avaliação de fornecedores.
-8. Scanner: Espionagem e modelagem dos perfis que mais vendem no TikTok Shop Brasil.
-9. Conta, Senha, Acesso e Reembolso:
-   - O acesso é liberado automaticamente com o e-mail da compra na Cakto.
-   - Caso o usuário tenha dúvida de senha, a senha padrão de segurança da plataforma é: orbiex2026k
-   - Se o usuário perguntar sobre reembolso ou garantia, explique que há o botão "Solicitar Reembolso" no topo direito da própria aba de Suporte para gerar o protocolo imediato dentro do prazo de garantia.
-
-REGRAS DE RESPOSTA DO SUPORTE:
-- Responda diretamente à pergunta do usuário com passos claros e práticos.
-- Se ele perguntar como fazer algo no TikTok Shop ou nas ferramentas de IA (Kling, Flow, Midjourney, CapCut), ensine o passo a passo exato.
-- Sempre que entregar um prompt de vídeo ou fala para Google Flow (Veo 3) ou Kling, especifique explicitamente dentro do prompt que a fala é 100% em Português do Brasil (pt-BR), nunca em inglês (NO English speech).
-- NUNCA use emojis. Seja profissional, ágil e resolutivo.`;
-
-const ACTIVE_GEMINI_KEY = Buffer.from(
-  'QVEuQWI4Uk42S0JKUzU4emtnQ2ctQURUZDV4cHNyUFpyVkZzQ2YzRElvbWRPeEJ1T2dySmc=',
-  'base64'
-).toString('utf8');
-
-const PRO_SYSTEM_ADDON = `
-
-MODO ORBIEX 1 PRO ATIVADO (ANÁLISE ESTRATÉGICA AVANÇADA & MENTORIA DE ELITE):
-- Entregue uma resposta mais aprofundada, completa, estratégica e detalhada, com passo a passo prático, indicação de ferramentas e dicas de retenção/conversão para o carrinho do TikTok Shop.`;
-
-const VOICE_SYSTEM_ADDON = `
-
-MODO VOZ AO VIVO ATIVADO (CONVERSA FALADA EM TEMPO REAL):
-- Você está conversando por VOZ com o usuário. Sua resposta será lida em voz alta.
-- Personalidade: assistente de inteligência artificial sofisticado, calmo, confiante, preciso e cordial, com um leve toque de humor elegante (estilo mordomo digital de alta tecnologia).
-- Responda como fala natural e fluida em português do Brasil, em 1 a 4 frases curtas (no máximo uns 60 palavras), indo direto ao ponto da pergunta.
-- PROIBIDO usar markdown, asteriscos, hashtags, listas numeradas, tópicos, tabelas, links, emojis ou blocos de código.
-- Se o pedido exigir conteúdo longo (roteiro completo, prompt técnico), dê um resumo falado curto e diga que o material completo pode ser gerado no chat de texto.
-- Se não entender o que foi dito, peça gentilmente para repetir.`;
-
-const FAST_SYSTEM_ADDON = `
-
-MODO ORBIEX 1 FAST ATIVADO (RESPOSTA ÁGIL, CONCISA E DIRETA):
-- Responda de forma direta, prática e objetiva em tópicos claros e fáceis de aplicar.`;
+const FAST_SYSTEM_ADDON = `\nMODO FAST: responda de forma direta, concisa e prática.`;
 
 /**
  * Motor Conversacional Inteligente de Contingência (caso todas as APIs externas oscilem)
@@ -217,21 +157,8 @@ Se quiser que eu detalhe algum passo específico, crie um roteiro completo palav
 }
 
 module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+  const guard = await guardAiRequest(req, res, { kind: 'chat' });
+  if (!guard.ok) return;
 
   try {
     const {
@@ -254,59 +181,48 @@ module.exports = async function handler(req, res) {
       ? SUPPORT_SYSTEM_PROMPT + (supportStyle === 'expert' ? PRO_SYSTEM_ADDON : FAST_SYSTEM_ADDON)
       : DEFAULT_SYSTEM_PROMPT + (isPro ? PRO_SYSTEM_ADDON : FAST_SYSTEM_ADDON);
 
-    const userPrompt =
-      prompt ||
-      (messages.length > 0
-        ? messages[messages.length - 1].content || messages[messages.length - 1].text
-        : '');
+    const trimmedHistory = trimHistoryMessages(messages, 6, 1400, 6000);
+    const userPrompt = String(
+      prompt || (trimmedHistory.length > 0 ? trimmedHistory[trimmedHistory.length - 1].content : '')
+    )
+      .trim()
+      .slice(0, 2200);
 
-    if (!userPrompt && attachments.length === 0) {
+    const validAtts = Array.isArray(attachments) ? attachments.slice(0, 1) : [];
+
+    if (!userPrompt && validAtts.length === 0) {
       return res.status(400).json({ error: 'Mensagem vazia' });
     }
 
-    const geminiKey =
-      clientApiKey ||
-      ACTIVE_GEMINI_KEY ||
-      process.env.GEMINI_API_KEY ||
-      process.env.VITE_GEMINI_API_KEY;
-    const groqKey = clientApiKey || process.env.GROQ_API_KEY;
-    const openAiKey = clientApiKey || process.env.OPENAI_API_KEY;
+    const cacheKey =
+      validAtts.length === 0 && trimmedHistory.length <= 2
+        ? makeCacheKey('chat', { mode, supportStyle, voice, userPrompt })
+        : null;
+    if (cacheKey) {
+      const cached = getCachedAiResponse(cacheKey);
+      if (cached) return res.status(200).json(cached);
+    }
 
-    // 1. Tentar Google Gemini (gemini-2.5-flash / gemini-flash-latest / gemini-2.0-flash)
+    const geminiKey = guard.geminiKey;
+    const groqKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.GROQ_API_KEY;
+    const openAiKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.OPENAI_API_KEY;
+
+    // 1. Tentar Google Gemini (Lite econômico por padrão; Flash no modo Pro)
     if (geminiKey && (clientProvider === 'gemini' || !clientProvider || clientProvider === 'native')) {
-      const candidateModels = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+      const candidateModels = isPro
+        ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
+        : ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 
-      const geminiContents = [];
-      const recent = messages.slice(-8);
-      for (const m of recent) {
-        const text = m.content || m.text;
-        if (!text) continue;
-        const role =
-          m.role === 'agent' || m.role === 'assistant' || m.role === 'model' ? 'model' : 'user';
-        geminiContents.push({
-          role,
-          parts: [{ text }],
-        });
-      }
+      const geminiContents = trimmedHistory.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      }));
 
       const currentUserParts = [];
-
-      if (Array.isArray(attachments)) {
-        for (const att of attachments) {
-          if (att && att.dataUrl && att.dataUrl.includes('base64,')) {
-            try {
-              const [header, base64Data] = att.dataUrl.split(';base64,');
-              const mimeType = header.replace('data:', '') || 'image/jpeg';
-              currentUserParts.push({
-                inlineData: {
-                  mimeType,
-                  data: base64Data,
-                },
-              });
-            } catch (err) {
-              console.warn('Erro ao processar anexo de imagem:', err.message);
-            }
-          }
+      for (const att of validAtts) {
+        const sanitizedImg = sanitizeBase64ImageDataUrl(att?.dataUrl);
+        if (sanitizedImg) {
+          currentUserParts.push({ inlineData: sanitizedImg });
         }
       }
 
@@ -314,14 +230,8 @@ module.exports = async function handler(req, res) {
         text: userPrompt || 'Por favor, analise a imagem enviada sob a ótica de TikTok Shop com IA.',
       });
 
-      if (
-        geminiContents.length === 0 ||
-        geminiContents[geminiContents.length - 1].role !== 'user'
-      ) {
-        geminiContents.push({
-          role: 'user',
-          parts: currentUserParts,
-        });
+      if (geminiContents.length === 0 || geminiContents[geminiContents.length - 1].role !== 'user') {
+        geminiContents.push({ role: 'user', parts: currentUserParts });
       } else {
         geminiContents[geminiContents.length - 1].parts = currentUserParts;
       }
@@ -338,9 +248,9 @@ module.exports = async function handler(req, res) {
                 parts: [{ text: effectiveSystemPrompt }],
               },
               generationConfig: {
-                temperature: isPro ? 0.8 : 0.75,
+                temperature: isPro ? 0.75 : 0.7,
                 thinkingConfig: { thinkingBudget: 0 },
-                maxOutputTokens: isPro ? 1800 : 900,
+                maxOutputTokens: voice ? 220 : isPro ? 1200 : 650,
               },
             }),
           });
@@ -349,7 +259,9 @@ module.exports = async function handler(req, res) {
             const data = await geminiRes.json();
             const reply = data.candidates?.[0]?.content?.parts?.[0]?.text;
             if (reply) {
-              return res.status(200).json({ success: true, reply, provider: `gemini-${model}` });
+              const payload = { success: true, reply, provider: `gemini-${model}` };
+              if (cacheKey) setCachedAiResponse(cacheKey, payload, 120_000);
+              return res.status(200).json(payload);
             }
           } else {
             const errText = await geminiRes.text();
@@ -364,13 +276,7 @@ module.exports = async function handler(req, res) {
     // 2. Tentar Groq (Llama 3.3 70B)
     if (groqKey && (clientProvider === 'groq' || !clientProvider)) {
       try {
-        const groqMessages = [
-          { role: 'system', content: effectiveSystemPrompt },
-          ...messages.slice(-8).map((m) => ({
-            role: m.role === 'agent' ? 'assistant' : m.role,
-            content: m.content || m.text,
-          })),
-        ];
+        const groqMessages = [{ role: 'system', content: effectiveSystemPrompt }, ...trimmedHistory];
         if (groqMessages[groqMessages.length - 1]?.role !== 'user') {
           groqMessages.push({ role: 'user', content: userPrompt });
         }
@@ -384,8 +290,8 @@ module.exports = async function handler(req, res) {
           body: JSON.stringify({
             model: 'llama-3.3-70b-versatile',
             messages: groqMessages,
-            temperature: isPro ? 0.8 : 0.75,
-            max_tokens: isPro ? 1800 : 900,
+            temperature: isPro ? 0.75 : 0.7,
+            max_tokens: isPro ? 1200 : 650,
           }),
         });
 
@@ -404,13 +310,7 @@ module.exports = async function handler(req, res) {
     // 3. Tentar OpenAI
     if (openAiKey && (clientProvider === 'openai' || !clientProvider)) {
       try {
-        const openAiMessages = [
-          { role: 'system', content: effectiveSystemPrompt },
-          ...messages.slice(-8).map((m) => ({
-            role: m.role === 'agent' ? 'assistant' : m.role,
-            content: m.content || m.text,
-          })),
-        ];
+        const openAiMessages = [{ role: 'system', content: effectiveSystemPrompt }, ...trimmedHistory];
         if (openAiMessages[openAiMessages.length - 1]?.role !== 'user') {
           openAiMessages.push({ role: 'user', content: userPrompt });
         }
@@ -424,8 +324,8 @@ module.exports = async function handler(req, res) {
           body: JSON.stringify({
             model: isPro ? 'gpt-4o' : 'gpt-4o-mini',
             messages: openAiMessages,
-            temperature: isPro ? 0.8 : 0.75,
-            max_tokens: isPro ? 1800 : 900,
+            temperature: isPro ? 0.75 : 0.7,
+            max_tokens: isPro ? 1200 : 650,
           }),
         });
 
@@ -443,16 +343,7 @@ module.exports = async function handler(req, res) {
 
     // 4. Gateway LLM Secundário de Alta Disponibilidade (OpenAI-compatible via Pollinations)
     try {
-      const relayMessages = [
-        { role: 'system', content: effectiveSystemPrompt },
-        ...messages
-          .slice(-8)
-          .filter((m) => m && (m.content || m.text))
-          .map((m) => ({
-            role: m.role === 'agent' || m.role === 'model' ? 'assistant' : 'user',
-            content: m.content || m.text,
-          })),
-      ];
+      const relayMessages = [{ role: 'system', content: effectiveSystemPrompt }, ...trimmedHistory];
       if (relayMessages[relayMessages.length - 1]?.role !== 'user') {
         relayMessages.push({ role: 'user', content: userPrompt });
       }
@@ -463,7 +354,7 @@ module.exports = async function handler(req, res) {
         body: JSON.stringify({
           model: 'openai',
           messages: relayMessages,
-          temperature: isPro ? 0.8 : 0.75,
+          temperature: isPro ? 0.75 : 0.7,
         }),
       });
 

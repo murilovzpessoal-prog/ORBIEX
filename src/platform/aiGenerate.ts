@@ -16,7 +16,10 @@ export interface AIGenerateOptions {
   timeoutMs?: number;
 }
 
+import { getAiAuthHeaders } from './authSession';
+
 const MEMORY_PREFIX = 'orbiex_gen_memory_v1:';
+const GEN_DEDUP_CACHE = new Map<string, { data: unknown; exp: number }>();
 const MAX_MEMORY = 40;
 
 function norm(s: string) {
@@ -42,12 +45,18 @@ export function addGenMemory(memoryKey: string, items: string[]) {
 
 /** Gera JSON personalizado via IA. Retorna null se a IA estiver indisponível. */
 export async function aiGenerateJSON<T = any>(opts: AIGenerateOptions): Promise<T | null> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const dedupKey = `${opts.memoryKey}:${opts.task.slice(0, 80)}`;
+  const cached = GEN_DEDUP_CACHE.get(dedupKey);
+  if (cached && cached.exp > Date.now() && !opts.imageDataUrl) {
+    return cached.data as T;
+  }
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), opts.timeoutMs ?? 30000);
   try {
+    const headers = await getAiAuthHeaders();
     const res = await fetch('/api/ai-generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         task: opts.task,
         input: opts.input,
@@ -60,6 +69,7 @@ export async function aiGenerateJSON<T = any>(opts: AIGenerateOptions): Promise<
     if (!res.ok) return null;
     const json = await res.json();
     if (!json?.success || !json.data) return null;
+    GEN_DEDUP_CACHE.set(dedupKey, { data: json.data, exp: Date.now() + 15000 });
     if (opts.remember) {
       try {
         addGenMemory(opts.memoryKey, opts.remember(json.data));
@@ -103,9 +113,10 @@ export async function aiDeepAuditJSON<T = any>(opts: { // eslint-disable-line @t
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), opts.timeoutMs ?? 35000);
   try {
+    const headers = await getAiAuthHeaders();
     const res = await fetch('/api/ai-generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         mode: 'deep_audit',
         targetUrl: opts.targetUrl || '',

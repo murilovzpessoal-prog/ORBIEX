@@ -461,18 +461,22 @@ export function MotionExtractorView({ onUse }: { onUse?: (prompt: string) => voi
     const controller = new AbortController();
     const abortTimer = setTimeout(() => controller.abort(), 25000);
 
-    const aiPromise: Promise<SampleVideoPreset | null> = fetch('/api/generate-prompt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'motion',
-        videoName,
-        engineName,
-        basePrompt: base.promptEnglish,
-        avoid: getGenMemory(memoryKey),
-      }),
-      signal: controller.signal,
-    })
+    const aiPromise: Promise<SampleVideoPreset | null> = import('../authSession')
+      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
+      .then((headers) =>
+        fetch('/api/generate-prompt', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode: 'motion',
+            videoName,
+            engineName,
+            basePrompt: base.promptEnglish,
+            avoid: getGenMemory(memoryKey),
+          }),
+          signal: controller.signal,
+        })
+      )
       .then(async (res) => {
         if (!res.ok) return null;
         const json = await res.json();

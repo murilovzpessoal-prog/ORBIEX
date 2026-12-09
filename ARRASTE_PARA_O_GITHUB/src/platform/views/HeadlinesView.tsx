@@ -914,19 +914,23 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 20000);
 
-    return fetch('/api/generate-prompt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'headlines',
-        clothingName: nameTarget,
-        pieceType: typeTarget,
-        seed: randomSeed,
-        avoid,
-        imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
-      }),
-      signal: controller.signal,
-    })
+    return import('../authSession')
+      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
+      .then((headers) =>
+        fetch('/api/generate-prompt', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode: 'headlines',
+            clothingName: nameTarget,
+            pieceType: typeTarget,
+            seed: randomSeed,
+            avoid,
+            imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
+          }),
+          signal: controller.signal,
+        })
+      )
       .then(async (res) => {
         if (!res.ok) throw new Error('headlines api error');
         const json = await res.json();

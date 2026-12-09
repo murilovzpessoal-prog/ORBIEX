@@ -1093,9 +1093,11 @@ export function SupportChatView({ onNavigate }: Props) {
 
     const aiReplyPromise = (async (): Promise<string | null> => {
       try {
+        const { getAiAuthHeaders } = await import('../authSession');
+        const headers = await getAiAuthHeaders();
         const res = await fetch('/api/ai-chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             prompt: text,
             messages: historyForAI,

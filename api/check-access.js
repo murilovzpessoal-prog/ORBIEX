@@ -5,6 +5,7 @@ const {
   setCorsHeaders,
   normalizeEmail,
 } = require('./_supabase-admin.js');
+const { issueAiSessionToken } = require('./_ai-guard.js');
 
 const DEFAULT_BUYER_PASSWORD = process.env.DEFAULT_BUYER_PASSWORD || 'orbiex2026k';
 const CLAIMED_PREFIX = 'orbiex_claimed::';
@@ -195,6 +196,7 @@ module.exports = async function handler(req, res) {
         name: authResult.name || 'Administrador Orbiex',
         email: ADMIN_EMAIL,
         platform: 'admin',
+        sessionToken: issueAiSessionToken(ADMIN_EMAIL, true),
       });
     }
 
@@ -218,6 +220,8 @@ module.exports = async function handler(req, res) {
           email,
           name: authResult.name || signData.user.user_metadata?.full_name || resolvedName,
           platform: authResult.platform,
+          sessionToken: issueAiSessionToken(email, false),
+          accessToken: signData?.session?.access_token || undefined,
         });
       }
     } catch {
@@ -300,6 +304,7 @@ module.exports = async function handler(req, res) {
       email,
       name: resolvedName,
       platform: authResult.platform,
+      sessionToken: issueAiSessionToken(email, false),
     });
   } catch (err) {
     return res.status(500).json({ authorized: false, error: err.message || 'Erro interno ao verificar acesso.' });

@@ -33,6 +33,7 @@ import { PermissionsOnboardingModal } from './PermissionsOnboardingModal';
 import { LoginView } from './views/LoginView';
 import { VoiceMode } from './views/VoiceMode';
 import { getLoggedUserEmail, isAdminEmail } from './adminConfig';
+import { clearAiSessionTokens, refreshAiSessionIfNeeded } from './authSession';
 import { emitVoiceTurn, getVoiceHistory, onVoiceOpenRequest, type VoiceTurn } from './voiceBus';
 import { prefetchProductsCatalog } from './productsStore';
 import { prefetchPromptsCatalog } from './promptsStore';
@@ -157,6 +158,7 @@ export default function PlatformApp() {
 
   const handleLogout = useCallback(() => {
     try {
+      clearAiSessionTokens();
       localStorage.removeItem('orbiex_auth');
       localStorage.removeItem('orbix_auth');
       localStorage.removeItem('projeto_member_authenticated');
@@ -200,11 +202,15 @@ export default function PlatformApp() {
       handleLogout();
       return;
     }
-    if (isAdminEmail(activeEmail)) return;
+    if (isAdminEmail(activeEmail)) {
+      void refreshAiSessionIfNeeded(activeEmail);
+      return;
+    }
 
     let cancelled = false;
     void (async () => {
       try {
+        await refreshAiSessionIfNeeded(activeEmail);
         const res = await fetch('/api/check-access', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

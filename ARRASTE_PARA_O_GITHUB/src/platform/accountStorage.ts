@@ -19,9 +19,15 @@ const EXCLUDED_KEYS = new Set([
   'orbix_user_email',
   'orbiex_logged_out',
   'projeto_member_authenticated',
+  'orbiex_session_token_v1',
+  'orbiex_supabase_access_v1',
   LAST_ACCOUNT_KEY,
   'orbiex_custom_lesson_videos',
   'orbiex_ai_config',
+  'orbiex_global_products_cache_v1',
+  'orbiex_global_hidden_base_v1',
+  'orbiex_global_prompts_cache_v1',
+  'orbiex_global_hidden_prompts_v1',
 ]);
 
 const EXCLUDED_PREFIXES = [

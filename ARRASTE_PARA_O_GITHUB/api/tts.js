@@ -1,59 +1,43 @@
-/**
- * Orbiex Voice — Text-to-Speech (Gemini TTS)
- * Voz grave, calma e sofisticada estilo "assistente de IA de filme" (inspirada no Jarvis).
- * POST { text: string, voice?: string } -> audio/wav (binário)
- */
+const { guardAiRequest } = require('./_ai-guard.js');
 
-const ACTIVE_GEMINI_KEY = Buffer.from(
-  'QVEuQWI4Uk42S0JKUzU4emtnQ2ctQURUZDV4cHNyUFpyVkZzQ2YzRElvbWRPeEJ1T2dySmc=',
-  'base64'
-).toString('utf8');
+const TTS_MODELS = ['gemini-2.5-flash-preview-tts', 'gemini-3.1-flash-tts-preview'];
 
-const TTS_MODELS = [
-  'gemini-3.8-flash-tts',
-  'gemini-3.8-flash-lite-tts',
-  'gemini-2.5-flash-preview-tts',
-  'gemini-3.1-flash-tts-preview',
-];
-
-const VOICE_DIRECTION =
-  'Leia o texto a seguir em português do Brasil com voz masculina grave, calma, elegante e muito confiante, ' +
-  'no estilo de um assistente de inteligência artificial sofisticado de filme de ficção científica: ' +
-  'dicção impecável, ritmo controlado, tom levemente formal e cordial, com leve sorriso na voz. Texto: ';
-
-function pcmToWav(pcm, sampleRate = 24000, channels = 1, bits = 16) {
-  const header = Buffer.alloc(44);
-  const byteRate = (sampleRate * channels * bits) / 8;
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE((channels * bits) / 8, 32);
-  header.writeUInt16LE(bits, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
+function pcmToWav(pcm, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) {
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0);
+  h.writeUInt32LE(36 + pcm.length, 4);
+  h.write('WAVE', 8);
+  h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(numChannels, 22);
+  h.writeUInt32LE(sampleRate, 24);
+  h.writeUInt32LE(byteRate, 28);
+  h.writeUInt16LE(blockAlign, 32);
+  h.writeUInt16LE(bitsPerSample, 34);
+  h.write('data', 36);
+  h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
 }
 
-module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+const VOICE_DIRECTION =
+  'Speak cleanly and calmly in warm, confident Brazilian Portuguese: ';
 
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+module.exports = async function handler(req, res) {
+  const guard = await guardAiRequest(req, res, { kind: 'tts' });
+  if (!guard.ok) return;
 
   try {
     const { text = '', voice = 'Charon' } = req.body || {};
-    const clean = String(text).trim().slice(0, 1200);
+    const clean = String(text).trim().slice(0, 400);
     if (!clean) return res.status(400).json({ error: 'Texto vazio' });
 
-    const key = ACTIVE_GEMINI_KEY || process.env.GEMINI_API_KEY;
+    const key = guard.geminiKey;
+    if (!key) {
+      return res.status(503).json({ error: 'Chave Gemini não configurada.' });
+    }
 
     for (const model of TTS_MODELS) {
       try {

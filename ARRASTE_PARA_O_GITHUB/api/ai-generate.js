@@ -9,18 +9,23 @@
  * } -> { success, data, provider, variation }
  */
 
-const ACTIVE_GEMINI_KEY = Buffer.from(
-  'QVEuQWI4Uk42S0JKUzU4emtnQ2ctQURUZDV4cHNyUFpyVkZzQ2YzRElvbWRPeEJ1T2dySmc=',
-  'base64'
-).toString('utf8');
+const {
+  guardAiRequest,
+  sanitizeBase64ImageDataUrl,
+  makeCacheKey,
+  getCachedAiResponse,
+  setCachedAiResponse,
+} = require('./_ai-guard.js');
 
-const MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
+const LITE_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+const DEEP_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
 /**
  * Executa chamada JSON no Gemini com timeout explícito e thinkingBudget: 0 para resposta ultrarrápida.
  */
 async function callGeminiJson({
   key,
+  models = LITE_MODELS,
   contents,
   systemText,
   generationConfig = {},
@@ -35,7 +40,7 @@ async function callGeminiJson({
     ...generationConfig,
   };
 
-  for (const model of MODELS) {
+  for (const model of models) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
@@ -364,16 +369,13 @@ REGRAS DE OURO (OBRIGATÓRIAS):
 {"uid": number | null, "xPct": number, "yPct": number, "submitUid": number | null, "targetLabel": "nome curto do alvo", "confidence": number}`;
 
 module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Cache-Control', 'no-store');
-
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  const preKind = req.body?.mode === 'vision_grounding' ? 'vision' : 'generate';
+  const guard = await guardAiRequest(req, res, { kind: preKind });
+  if (!guard.ok) return;
 
   try {
     const body = req.body || {};
+    const key = guard.geminiKey;
 
     // MODO ESPECIAL: Auditoria Forense Profunda de Produto ou Lojista (com inspeção real de URL + oEmbed)
     if (body.mode === 'deep_audit') {
@@ -387,35 +389,35 @@ module.exports = async function handler(req, res) {
 
       const linkIntel = targetUrl ? await inspectTargetUrl(targetUrl) : null;
       const avoidList = (Array.isArray(avoid) ? avoid : [])
-        .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 200))
+        .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 160))
         .filter(Boolean)
-        .slice(-25);
+        .slice(-12);
 
-      const promptText = `${task}
+      const promptText = `${String(task).slice(0, 1600)}
 
 DADOS PREENCHIDOS PELO USUÁRIO:
-${JSON.stringify(input, null, 2)}
+${JSON.stringify(input, null, 2).slice(0, 2400)}
 
 ${
   linkIntel
     ? `INSPEÇÃO EM TEMPO REAL DO LINK FORNECIDO (use estas informações reais para identificar o produto/loja, preço, nicho, @perfil e plataforma!):
-${JSON.stringify(linkIntel, null, 2)}`
+${JSON.stringify(linkIntel, null, 2).slice(0, 1800)}`
     : 'NENHUM LINK INFORMADO — baseie toda a análise forense exatamente no nome e parâmetros preenchidos pelo usuário.'
 }
-${avoidList.length ? `\nPROIBIDO REPETIR ESTES TRECHOS DE AUDITORIAS ANTERIORES:\n- ${avoidList.join('\n- ')}\n` : ''}
+${avoidList.length ? `\nPROIBIDO REPETIR:\n- ${avoidList.join('\n- ')}\n` : ''}
 FORMATO JSON OBRIGATÓRIO:
-${format}`;
+${String(format).slice(0, 1400)}`;
 
-      const key = ACTIVE_GEMINI_KEY || process.env.GEMINI_API_KEY;
       const result = await callGeminiJson({
         key,
+        models: DEEP_MODELS,
         contents: [{ role: 'user', parts: [{ text: promptText }] }],
         systemText: DEEP_AUDIT_SYSTEM,
         generationConfig: {
           temperature: 0.65,
           topP: 0.92,
           responseMimeType: 'application/json',
-          maxOutputTokens: 4096,
+          maxOutputTokens: 1800,
           thinkingConfig: { thinkingBudget: 0 },
         },
         timeoutMs: 22000,
@@ -447,45 +449,57 @@ ${format}`;
         imageDataUrl,
       } = body;
 
-      const key = ACTIVE_GEMINI_KEY || process.env.GEMINI_API_KEY;
-      const compactElements = (Array.isArray(elements) ? elements : []).slice(0, 130).map((e) => ({
+      const compactElements = (Array.isArray(elements) ? elements : []).slice(0, 90).map((e) => ({
         uid: e.uid,
         kind: e.kind,
         region: e.region,
         xPct: e.xPct,
         yPct: e.yPct,
-        label: String(e.label || '').slice(0, 95),
-        ...(e.context ? { context: String(e.context).slice(0, 65) } : {}),
+        label: String(e.label || '').slice(0, 65),
+        ...(e.context ? { context: String(e.context).slice(0, 45) } : {}),
       }));
 
-      const visionPrompt = `AÇÃO: ${actionType === 'type' ? 'DIGITAR TEXTO EM CAMPO / CHAT' : 'CLICAR EM ELEMENTO'}
-PEDIDO EXATO DO USUÁRIO: "${userInstruction || target}"
-ALVO DESEJADO: "${target}"
-REFERÊNCIA DE POSIÇÃO / CANTO DA TELA: "${spatialHint || 'não especificada (deduza pelo pedido e pelo visual)'}"
-${clickAfter ? `CLICAR DEPOIS EM: "${clickAfter}"` : ''}
-PÁGINA ATUAL: ${title} (${url})
+      const visionCacheKey = makeCacheKey('vision', {
+        actionType,
+        userInstruction: String(userInstruction).slice(0, 140),
+        target: String(target).slice(0, 80),
+        spatialHint,
+        clickAfter,
+        url: String(url).slice(0, 160),
+        compactElements,
+      });
+      const cachedVision = getCachedAiResponse(visionCacheKey);
+      if (cachedVision) return res.status(200).json(cachedVision);
 
-MAPA DE ELEMENTOS DETECTADOS NA TELA (uid = número da etiqueta na imagem):
+      const visionPrompt = `AÇÃO: ${actionType === 'type' ? 'DIGITAR TEXTO EM CAMPO / CHAT' : 'CLICAR EM ELEMENTO'}
+PEDIDO: "${String(userInstruction || target).slice(0, 200)}"
+ALVO: "${String(target).slice(0, 100)}"
+POSIÇÃO: "${spatialHint || 'não especificada'}"
+${clickAfter ? `CLICAR DEPOIS: "${String(clickAfter).slice(0, 60)}"` : ''}
+PÁGINA: ${String(title).slice(0, 80)} (${String(url).slice(0, 140)})
+
+ELEMENTOS:
 ${JSON.stringify(compactElements)}
 
-Retorne APENAS o JSON: {"uid": number | null, "xPct": number, "yPct": number, "submitUid": number | null, "targetLabel": string, "confidence": number}`;
+Retorne APENAS JSON: {"uid": number | null, "xPct": number, "yPct": number, "submitUid": number | null, "targetLabel": string, "confidence": number}`;
 
       const vParts = [];
-      if (typeof imageDataUrl === 'string' && imageDataUrl.includes('base64,')) {
-        const [header, data] = imageDataUrl.split(';base64,');
-        vParts.push({ inlineData: { mimeType: header.replace('data:', '') || 'image/jpeg', data } });
+      const sanitizedVisionImg = sanitizeBase64ImageDataUrl(imageDataUrl, 900_000);
+      if (sanitizedVisionImg) {
+        vParts.push({ inlineData: sanitizedVisionImg });
       }
       vParts.push({ text: visionPrompt });
 
       const visionResult = await callGeminiJson({
         key,
+        models: LITE_MODELS,
         contents: [{ role: 'user', parts: vParts }],
         systemText: VISION_SYSTEM,
         generationConfig: {
           temperature: 0.1,
           topP: 0.85,
           responseMimeType: 'application/json',
-          maxOutputTokens: 256,
+          maxOutputTokens: 160,
           thinkingConfig: { thinkingBudget: 0 },
         },
         timeoutMs: 7500,
@@ -493,11 +507,13 @@ Retorne APENAS o JSON: {"uid": number | null, "xPct": number, "yPct": number, "s
         label: 'vision_grounding',
       });
       if (visionResult) {
-        return res.status(200).json({
+        const payload = {
           success: true,
           data: visionResult.data,
           provider: `vision-${visionResult.model}`,
-        });
+        };
+        setCachedAiResponse(visionCacheKey, payload, 25_000);
+        return res.status(200).json(payload);
       }
       return res.status(200).json({ success: false, fallback: true });
     }
@@ -508,37 +524,37 @@ Retorne APENAS o JSON: {"uid": number | null, "xPct": number, "yPct": number, "s
     const variation = Math.floor(Math.random() * 1e6);
     const angles = pick(CREATIVE_ANGLES, 2);
     const avoidList = (Array.isArray(avoid) ? avoid : [])
-      .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 220))
+      .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 160))
       .filter(Boolean)
-      .slice(-40);
+      .slice(-15);
 
-    const userText = `TAREFA: ${task}
+    const userText = `TAREFA: ${String(task).slice(0, 1200)}
 
-DADOS DO USUÁRIO:
-${typeof input === 'string' ? input : JSON.stringify(input, null, 2)}
+DADOS:
+${(typeof input === 'string' ? input : JSON.stringify(input, null, 2)).slice(0, 2200)}
 
-VARIAÇÃO #${variation} — ângulos criativos obrigatórios desta geração: ${angles.join(' + ')}.
-${avoidList.length ? `\nNÃO REPITA (já foram entregues antes):\n- ${avoidList.join('\n- ')}\n` : ''}
-FORMATO JSON OBRIGATÓRIO:
-${format}`;
+VARIAÇÃO #${variation} (${angles.join(' + ')}).
+${avoidList.length ? `\nNÃO REPITA:\n- ${avoidList.join('\n- ')}\n` : ''}
+FORMATO JSON:
+${String(format).slice(0, 1200)}`;
 
-    const key = ACTIVE_GEMINI_KEY || process.env.GEMINI_API_KEY;
     const parts = [];
-    if (typeof imageDataUrl === 'string' && imageDataUrl.includes('base64,')) {
-      const [header, data] = imageDataUrl.split(';base64,');
-      parts.push({ inlineData: { mimeType: header.replace('data:', '') || 'image/jpeg', data } });
+    const sanitizedGenImg = sanitizeBase64ImageDataUrl(imageDataUrl);
+    if (sanitizedGenImg) {
+      parts.push({ inlineData: sanitizedGenImg });
     }
     parts.push({ text: userText });
 
     const genResult = await callGeminiJson({
       key,
+      models: LITE_MODELS,
       contents: [{ role: 'user', parts }],
       systemText: SYSTEM,
       generationConfig: {
-        temperature: 1.0,
+        temperature: 0.95,
         topP: 0.95,
         responseMimeType: 'application/json',
-        maxOutputTokens: 4096,
+        maxOutputTokens: 1400,
         thinkingConfig: { thinkingBudget: 0 },
       },
       timeoutMs: 22000,

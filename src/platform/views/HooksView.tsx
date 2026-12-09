@@ -510,18 +510,22 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
 
     setIsRegenerating(true);
 
-    fetch('/api/generate-prompt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'hooks',
-        productName: nameTarget,
-        clothingCategory: catTarget,
-        seed: randomSeed,
-        avoid,
-        imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
-      }),
-    })
+    import('../authSession')
+      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
+      .then((headers) =>
+        fetch('/api/generate-prompt', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode: 'hooks',
+            productName: nameTarget,
+            clothingCategory: catTarget,
+            seed: randomSeed,
+            avoid,
+            imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
+          }),
+        })
+      )
       .then(async (res) => {
         if (!res.ok) {
           addGenMemory(memKey, localBatch.map((h) => h.spokenHook));

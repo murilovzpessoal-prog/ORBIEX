@@ -77,10 +77,14 @@ Com base no vídeo e motor de IA informados, gere um objeto JSON contendo:
 - "cameraDetails": { "framing": string, "motion": string, "lens": string, "lighting": string, "fps": string }.
 Responda APENAS com o JSON válido.`;
 
-const ACTIVE_GEMINI_KEY = Buffer.from(
-  'QVEuQWI4Uk42S0JKUzU4emtnQ2ctQURUZDV4cHNyUFpyVkZzQ2YzRElvbWRPeEJ1T2dySmc=',
-  'base64'
-).toString('utf8');
+const {
+  guardAiRequest,
+  trimHistoryMessages,
+  sanitizeBase64ImageDataUrl,
+  makeCacheKey,
+  getCachedAiResponse,
+  setCachedAiResponse,
+} = require('./_ai-guard.js');
 
 const VARIATION_ANGLES = [
   'dor do cliente', 'curiosidade e segredo', 'prova social', 'comparação de valor', 'antes e depois',
@@ -91,27 +95,23 @@ const VARIATION_ANGLES = [
 function variationBlock(avoid) {
   const a = [...VARIATION_ANGLES].sort(() => Math.random() - 0.5).slice(0, 2);
   const list = (Array.isArray(avoid) ? avoid : [])
-    .map((s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 200))
+    .map((s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 160))
     .filter(Boolean)
-    .slice(-40);
+    .slice(-18);
   return (
-    `\n\nVARIAÇÃO #${Math.floor(Math.random() * 1e6)} — ângulos desta geração: ${a.join(' + ')}. ` +
-    'Gere conteúdo 100% inédito, específico para este item, diferente de qualquer geração anterior (novas frases, novas estruturas, novas ideias).' +
-    (list.length ? `\nNÃO REPITA nem parafraseie estes resultados já entregues:\n- ${list.join('\n- ')}` : '')
+    `\n\nVARIAÇÃO #${Math.floor(Math.random() * 1e6)} (${a.join(' + ')}). Gere conteúdo 100% inédito.` +
+    (list.length ? `\nNÃO REPITA:\n- ${list.join('\n- ')}` : '')
   );
 }
 
 async function callGeminiJSON(systemPrompt, userTextRaw, geminiKey, imageDataUrl, avoid) {
   const userText = userTextRaw + variationBlock(avoid);
-  const candidateModels = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+  const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
   const parts = [];
 
-  if (imageDataUrl && typeof imageDataUrl === 'string' && imageDataUrl.includes('base64,')) {
-    try {
-      const [header, base64Data] = imageDataUrl.split(';base64,');
-      const mimeType = header.replace('data:', '') || 'image/jpeg';
-      parts.push({ inlineData: { mimeType, data: base64Data } });
-    } catch {}
+  const sanitizedImg = sanitizeBase64ImageDataUrl(imageDataUrl);
+  if (sanitizedImg) {
+    parts.push({ inlineData: sanitizedImg });
   }
   parts.push({ text: userText });
 
@@ -125,10 +125,10 @@ async function callGeminiJSON(systemPrompt, userTextRaw, geminiKey, imageDataUrl
           contents: [{ role: 'user', parts }],
           systemInstruction: { parts: [{ text: systemPrompt }] },
           generationConfig: {
-            temperature: 1.0,
+            temperature: 0.95,
             responseMimeType: 'application/json',
             thinkingConfig: { thinkingBudget: 0 },
-            maxOutputTokens: 2000,
+            maxOutputTokens: 1200,
           },
         }),
       });
@@ -236,21 +236,8 @@ function buildDynamicPromptFallback(userPrompt) {
 }
 
 module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+  const guard = await guardAiRequest(req, res, { kind: 'prompt' });
+  if (!guard.ok) return;
 
   try {
     const body = req.body || {};
@@ -262,13 +249,9 @@ module.exports = async function handler(req, res) {
       provider: clientProvider,
     } = body;
 
-    const geminiKey =
-      clientApiKey ||
-      ACTIVE_GEMINI_KEY ||
-      process.env.GEMINI_API_KEY ||
-      process.env.VITE_GEMINI_API_KEY;
-    const groqKey = clientApiKey || process.env.GROQ_API_KEY;
-    const openAiKey = clientApiKey || process.env.OPENAI_API_KEY;
+    const geminiKey = guard.geminiKey;
+    const groqKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.GROQ_API_KEY;
+    const openAiKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.OPENAI_API_KEY;
 
     // ────────────────────────────────────────────────────────────
     // MODO 1: TURBO DE SEGUIDORES (NOVELINHA DE FRUTAS)
@@ -438,26 +421,25 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
     // ────────────────────────────────────────────────────────────
     // MODO PADRÃO: GERADOR DE PROMPTS CONVERSACIONAL (KLING / FLOW / MIDJOURNEY)
     // ────────────────────────────────────────────────────────────
-    if (!idea || idea.trim().length < 2) {
+    if (!idea || String(idea).trim().length < 2) {
       return res.status(400).json({ error: 'Ideia não informada' });
     }
 
-    const userPrompt = idea.trim();
+    const userPrompt = String(idea).trim().slice(0, 1800);
 
-    // Prepara histórico conversacional se enviado pelo frontend
-    const cleanHistory = Array.isArray(messages)
-      ? messages
-          .slice(-6)
-          .filter((m) => m && (m.text || m.content))
-          .map((m) => ({
-            role: m.role === 'agent' || m.role === 'assistant' || m.role === 'model' ? 'assistant' : 'user',
-            content: m.text || m.content,
-          }))
-      : [];
+    // Prepara histórico conversacional enxuto
+    const cleanHistory = trimHistoryMessages(messages, 4, 1000, 4000);
 
-    // 1. Tentar Google Gemini
+    const promptCacheKey =
+      cleanHistory.length <= 1 ? makeCacheKey('prompt_chat', { userPrompt }) : null;
+    if (promptCacheKey) {
+      const cached = getCachedAiResponse(promptCacheKey);
+      if (cached) return res.status(200).json(cached);
+    }
+
+    // 1. Tentar Google Gemini (Lite econômico primeiro)
     if (geminiKey && (clientProvider === 'gemini' || !clientProvider || clientProvider === 'native')) {
-      const candidateModels = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+      const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 
       const geminiContents = cleanHistory.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
@@ -483,7 +465,7 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
               generationConfig: {
                 temperature: 0.85,
                 thinkingConfig: { thinkingBudget: 0 },
-                maxOutputTokens: 1400,
+                maxOutputTokens: 1100,
               },
             }),
           });
@@ -493,7 +475,9 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
             let reply = data.candidates?.[0]?.content?.parts?.[0]?.text;
             if (reply) {
               reply = reply.replace(/```(kling|flow|midjourney|flux|negative):/gi, '```$1');
-              return res.status(200).json({ success: true, reply, provider: `gemini-${model}` });
+              const payload = { success: true, reply, provider: `gemini-${model}` };
+              if (promptCacheKey) setCachedAiResponse(promptCacheKey, payload, 120_000);
+              return res.status(200).json(payload);
             }
           } else {
             const errText = await geminiRes.text();

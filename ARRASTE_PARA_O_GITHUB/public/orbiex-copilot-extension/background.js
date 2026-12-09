@@ -1920,7 +1920,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await new Promise((r) => setTimeout(r, 25));
         screenshot = await chrome.tabs.captureVisibleTab(tab.windowId, {
           format: 'jpeg',
-          quality: 60,
+          quality: 42,
         });
       } catch {
         screenshot = null;

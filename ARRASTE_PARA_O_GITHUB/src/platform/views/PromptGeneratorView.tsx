@@ -145,9 +145,11 @@ async function generatePromptAssistantReply(userIdea: string, history: PromptMes
 
   try {
     const cfg = getAIConfig();
+    const { getAiAuthHeaders } = await import('../authSession');
+    const headers = await getAiAuthHeaders();
     const res = await fetch('/api/generate-prompt', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         idea: userIdea,
         messages: cleanHistory,

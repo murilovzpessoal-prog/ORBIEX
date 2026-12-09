@@ -857,9 +857,11 @@ export async function copilotSmartAction(input: CopilotSmartActionInput): Promis
 
     if (ctx.ok && (ctx.screenshot || (ctx.elements && ctx.elements.length > 0))) {
       try {
+        const { getAiAuthHeaders } = await import('./authSession');
+        const headers = await getAiAuthHeaders();
         const r = await fetch('/api/ai-generate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             mode: 'vision_grounding',
             actionType,

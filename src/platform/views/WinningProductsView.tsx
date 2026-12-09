@@ -124,8 +124,18 @@ export function WinningProductsView({
   const [gen, setGen] = useState<AngleHook | null>(null);
   const [genLoading, setGenLoading] = useState(false);
   const genReq = useRef(0);
+  const productAngleCacheRef = useRef<Map<string, AngleHook>>(new Map());
 
-  const generateAngleHook = async (p: WinningProduct) => {
+  const generateAngleHook = async (p: WinningProduct, forceFresh = false) => {
+    const cacheKey = p.id || p.name;
+    if (!forceFresh) {
+      const cached = productAngleCacheRef.current.get(cacheKey);
+      if (cached) {
+        setGen(cached);
+        setGenLoading(false);
+        return;
+      }
+    }
     const id = ++genReq.current;
     setGenLoading(true);
     setGen(null);
@@ -165,6 +175,7 @@ export function WinningProductsView({
       result = { angle: aiAngle || local.angle, hook: aiHook || local.hook };
       addGenMemory(memoryKey, [result.angle, result.hook]);
     }
+    productAngleCacheRef.current.set(cacheKey, result);
     setGen(result);
     setGenLoading(false);
   };
@@ -441,7 +452,7 @@ export function WinningProductsView({
                       Ângulo de Venda Campeão
                     </span>
                     <button
-                      onClick={() => generateAngleHook(activeModal)}
+                      onClick={() => generateAngleHook(activeModal, true)}
                       disabled={genLoading}
                       className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[var(--mvz-muted)] hover:text-white disabled:opacity-50"
                     >

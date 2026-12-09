@@ -172,9 +172,11 @@ export async function generateAIReply(
 
   // 1. Tenta chamar o endpoint oficial serverless de IA no backend da Orbiex
   try {
+    const { getAiAuthHeaders } = await import('./authSession');
+    const authHeaders = await getAiAuthHeaders();
     const res = await fetch('/api/ai-chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         prompt,
         messages: history.map((h) => ({ role: h.role, content: h.text })),

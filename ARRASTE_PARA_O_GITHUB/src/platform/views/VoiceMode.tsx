@@ -53,6 +53,7 @@ import {
   shouldBlockUnrequestedLocalAttach,
   shouldBlockUnrequestedNewProjectClick,
 } from '../voiceVideoWorkflow';
+import { getAiAuthHeaders } from '../authSession';
 import {
   computePcm16Rms,
   createSpeechGateController,
@@ -113,28 +114,14 @@ const VOICE_TOOLS = [
       {
         name: 'start_video_workflow',
         description:
-          'GATILHO AUTOPILOTO EXCLUSIVO PARA A FRASE "GERAR VÍDEO": chame SOMENTE quando o usuário falar explicitamente a frase gatilho "gerar vídeo" ("Orbiex, gerar vídeo", "gera um vídeo", "quero gerar um vídeo"). Pega o primeiro/principal produto da aba Produtos, abre o Flow, clica em Novo projeto e envia a foto do produto automaticamente. PROIBIDO chamar esta função quando o usuário disser apenas "abre o Google Flow", "abre o Flow", "clica em novo projeto" ou der comandos manuais passo a passo!',
+          'AUTOPILOT EXCLUSIVO DA FRASE "GERAR VÍDEO": chame SOMENTE se o usuário disser explicitamente "gerar vídeo". Pega produto da aba Produtos, abre Flow, clica Novo projeto e envia foto. NUNCA chame se ele pedir só "abre o Flow" ou "clica em novo projeto".',
         parameters: {
           type: 'OBJECT',
           properties: {
-            confirmTriggerPhrase: {
-              type: 'STRING',
-              description:
-                'Frase exata dita pelo usuário contendo "gerar vídeo" (obrigatório para liberar o autopilot).',
-            },
-            productPreference: {
-              type: 'STRING',
-              description:
-                'Opcional: "auto" (1º/mais recente), "melhor" (maior score) ou o nome do produto caso o usuário tenha especificado.',
-            },
-            formatHint: {
-              type: 'STRING',
-              description: 'Formato citado na mesma frase, se houver (ex.: "POV", "Trocas", "Animações", "Cabide").',
-            },
-            promptRefs: {
-              type: 'STRING',
-              description: 'Números ou nomes de prompt citados na mesma frase, se houver (ex.: "1", "1 e 2").',
-            },
+            confirmTriggerPhrase: { type: 'STRING', description: 'Frase exata dita contendo "gerar vídeo".' },
+            productPreference: { type: 'STRING', description: '"auto", "melhor" ou nome do produto.' },
+            formatHint: { type: 'STRING', description: 'Formato citado (ex.: POV, Trocas, Animações, Cabide).' },
+            promptRefs: { type: 'STRING', description: 'Números/nomes de prompt citados (ex.: "1", "1 e 2").' },
           },
           required: ['confirmTriggerPhrase'],
         },
@@ -142,72 +129,39 @@ const VOICE_TOOLS = [
       {
         name: 'run_video_prompts_in_flow',
         description:
-          'SEGUNDA ETAPA DO "GERAR VÍDEO": executa automaticamente os prompts escolhidos pelo usuário no Google Flow (cola o prompt completo da Biblioteca no formato escolhido, anexa/mantém a imagem do produto junto e já envia/gera em sequência para 1 ou vários prompts). Use SEMPRE que o usuário responder o formato/prompt (ex.: "formato POV, usa o prompt 1", "manda os prompts 1 e 2 com a imagem").',
+          'ETAPA 2 DE "GERAR VÍDEO": cola os prompts escolhidos da Biblioteca no Flow junto com a imagem do produto e envia em sequência.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            format: {
-              type: 'STRING',
-              description:
-                'Formato/categoria da Biblioteca escolhido (ex.: "POV", "Animações", "Trocas", "Cabide", "Boomerang", "Mirror No Face", "No Face").',
-            },
-            promptRefs: {
-              type: 'STRING',
-              description:
-                'Número(s) ou título(s) dos prompts da Biblioteca para usar e enviar em sequência (ex.: "1", "prompt 1", "1 e 2", "primeiro").',
-            },
-            productPreference: {
-              type: 'STRING',
-              description: 'Opcional: troque para outro produto específico se o usuário pediu.',
-            },
-            attachImage: {
-              type: 'BOOLEAN',
-              description: 'true por padrão para enviar junto com a imagem do produto no Flow.',
-            },
-            sendNow: {
-              type: 'BOOLEAN',
-              description: 'true por padrão para já enviar/gerar automaticamente após colar cada prompt.',
-            },
+            format: { type: 'STRING', description: 'Formato: POV, Animações, Trocas, Cabide, Boomerang, Mirror No Face, No Face.' },
+            promptRefs: { type: 'STRING', description: 'Número(s)/título(s) dos prompts (ex.: "1", "1 e 2").' },
+            productPreference: { type: 'STRING', description: 'Produto específico opcional.' },
+            attachImage: { type: 'BOOLEAN', description: 'true por padrão.' },
+            sendNow: { type: 'BOOLEAN', description: 'true por padrão.' },
           },
         },
       },
       {
         name: 'attach_local_image_to_flow',
         description:
-          'Pega a última foto/imagem baixada no notebook ou da galeria do celular/pasta autorizada (ou uma foto específica pelo nome/ordem, ex: "segunda foto", "print do vestido") e envia/joga UMA ÚNICA VEZ dentro do Google Flow. Se precisar de permissão na 1ª vez, abre o botão de autorização rápida na tela. IMPORTANTE: após chamar 1 vez e receber confirmação, PARE e aguarde o próximo comando do usuário — NUNCA chame esta função repetidamente!',
+          'Pega a última foto baixada / galeria (ou pelo nome/ordem) e envia UMA ÚNICA VEZ no Flow. Nunca repita após confirmar.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            query: {
-              type: 'STRING',
-              description: 'Nome ou palavra-chave opcional da foto baixada (ex.: "vestido", "print", "tenis").',
-            },
-            index: {
-              type: 'INTEGER',
-              description: 'Posição a partir da mais recente: 1 = última foto baixada (padrão), 2 = penúltima, etc.',
-            },
-            promptText: {
-              type: 'STRING',
-              description: 'Prompt opcional para já digitar e enviar junto com a imagem no Google Flow.',
-            },
+            query: { type: 'STRING', description: 'Palavra-chave opcional da foto.' },
+            index: { type: 'INTEGER', description: '1 = última foto (padrão), 2 = penúltima.' },
+            promptText: { type: 'STRING', description: 'Prompt opcional junto da foto.' },
           },
         },
       },
       {
         name: 'list_products_or_prompts',
-        description:
-          'Lista rapidamente os produtos disponíveis, os formatos da Biblioteca de Prompts ou os prompts de um formato específico quando o usuário quiser escolher ou trocar.',
+        description: 'Lista produtos, formatos da Biblioteca ou prompts de um formato.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            kind: {
-              type: 'STRING',
-              description: '"products", "formats" ou "prompts".',
-            },
-            categoryFilter: {
-              type: 'STRING',
-              description: 'Categoria opcional para filtrar prompts (ex.: "POV").',
-            },
+            kind: { type: 'STRING', description: '"products", "formats" ou "prompts".' },
+            categoryFilter: { type: 'STRING', description: 'Categoria opcional (ex.: "POV").' },
           },
           required: ['kind'],
         },
@@ -215,19 +169,12 @@ const VOICE_TOOLS = [
       {
         name: 'return_to_open_tab',
         description:
-          'VOLTA e FOCA exatamente uma aba que JÁ ESTÁ ABERTA no computador do usuário (Google Flow, Kling, TikTok, TikTok Studio, CapCut, YouTube ou a última aba externa onde estávamos), SEM NUNCA abrir nova aba nem recarregar a página. Use ESTA função com prioridade máxima SEMPRE que o usuário falar "volta", "volte", "retorna", "retorne", "volta lá", "onde a gente parou", "na mesma aba", "no Flow que está aberto" ou "volta pro Google Flow"!',
+          'Foca aba JÁ ABERTA (Flow, Kling, TikTok, Orbiex, anterior) sem duplicar nem recarregar. Use quando disser "volta/retorna".',
         parameters: {
           type: 'OBJECT',
           properties: {
-            target: {
-              type: 'STRING',
-              description:
-                'Destino já aberto para focar: "flow" (Google Flow), "anterior" (última aba onde estava), "orbiex", "tiktok", "tiktok_studio", "kling", "capcut", "canva", "youtube" ou o nome do site citado.',
-            },
-            hint: {
-              type: 'STRING',
-              description: 'Palavra-chave opcional do título/aba (ex.: "Google Flow", "Labs", "projeto").',
-            },
+            target: { type: 'STRING', description: '"flow", "anterior", "orbiex", "tiktok", "tiktok_studio", "kling", "capcut", "canva", "youtube" ou site.' },
+            hint: { type: 'STRING', description: 'Trecho do título da aba.' },
           },
           required: ['target'],
         },
@@ -235,216 +182,104 @@ const VOICE_TOOLS = [
       {
         name: 'open_destination',
         description:
-          'Abre uma aba interna da plataforma Orbiex, aplica um filtro de categoria dentro da Biblioteca de Prompts (ex.: target="filtro POV", target="filtro Cabide") OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.) OU abre o Finder / pasta Downloads no computador (target="finder"). Use ESTA função (e NUNCA start_video_workflow) quando o usuário pedir apenas para abrir ou ir ao Google Flow ("abre o Google Flow", "vai no Flow"). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
+          'Abre aba da Orbiex, filtro da Biblioteca de Prompts (ex.: "filtro POV", "filtro Cabide"), site externo (Flow, TikTok, Kling...) ou pasta Downloads ("finder"). Use (NUNCA start_video_workflow) para abrir o Flow.',
         parameters: {
           type: 'OBJECT',
           properties: {
             target: {
               type: 'STRING',
-              description:
-                'Identificador do destino pedido: flow, finder, downloads, tiktok, tiktok_shop, tiktok_studio, kling, midjourney, hailuo, luma, runway, capcut, canva, elevenlabs, chatgpt, youtube, instagram, whatsapp, gmail, google, shopee, mercadolivre, amazon, cakto, "anterior" (para voltar à última aba externa onde estava sem dizer o nome), "orbiex" (para focar a aba da Orbiex sem mudar de ferramenta), ou abas internas da Orbiex: home, agent, journey, products, product_score, store_score, scanner, hooks, headlines, prompt_gen, prompts, motion, turbo, antirestriction, members, support.',
+              description: 'flow, finder, downloads, tiktok, tiktok_shop, tiktok_studio, kling, midjourney, hailuo, luma, runway, capcut, canva, elevenlabs, chatgpt, youtube, instagram, whatsapp, gmail, google, shopee, mercadolivre, amazon, cakto, "anterior", "orbiex", ou abas Orbiex: home, agent, journey, products, product_score, store_score, scanner, hooks, headlines, prompt_gen, prompts, motion, turbo, antirestriction, members, support.',
             },
-            returnToExisting: {
-              type: 'BOOLEAN',
-              description:
-                'true SEMPRE que o usuário disser "volta", "volte", "retorne", "volta lá" ou pedir para abrir de novo uma aba que já está aberta (ex: "volta para o Google Flow", "retorne no Flow", "volta pro Flow"). Foca a aba exata sem criar outra!',
-            },
-            forceNewTab: {
-              type: 'BOOLEAN',
-              description:
-                'true SOMENTE se o usuário pedir explicitamente para abrir uma OUTRA aba nova do zero; deixe false por padrão para reaproveitar a aba já aberta!',
-            },
-            customUrl: {
-              type: 'STRING',
-              description:
-                'URL https completa caso o usuário peça um site que não esteja listado nos identificadores padrão (ex: https://sitepedido.com).',
-            },
-            searchQuery: {
-              type: 'STRING',
-              description:
-                'Termo de pesquisa opcional caso o usuário peça para abrir pesquisando algo (ex: abrir o TikTok pesquisando vestido midi).',
-            },
+            returnToExisting: { type: 'BOOLEAN', description: 'true para focar aba já aberta.' },
+            forceNewTab: { type: 'BOOLEAN', description: 'false por padrão.' },
+            customUrl: { type: 'STRING', description: 'URL https opcional.' },
+            searchQuery: { type: 'STRING', description: 'Busca opcional.' },
           },
           required: ['target'],
         },
       },
       {
         name: 'click_element_on_page',
-        description:
-          'Enxerga a tela e clica em qualquer botão, ícone, filtro de categoria (ex.: "Filtro POV", "Filtro Cabide", "Animações" na Biblioteca de Prompts), card, aba, chat ou link — TANTO dentro da própria plataforma Orbiex (ex.: "Gerar Headlines", "Analisar Produto", botão de um produto, aba do menu lateral, filtro da biblioteca de prompts) QUANTO no site externo aberto (Google Flow, Kling, TikTok). O usuário pode descrever pelo nome, pela função ("o botão de gerar", "o primeiro produto") ou pela posição ("o chat do canto inferior direito").',
+        description: 'Clica em botão, filtro da Biblioteca (ex.: "Filtro POV"), card ou chat na Orbiex ou no site aberto.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            buttonText: {
-              type: 'STRING',
-              description:
-                'Nome, texto ou descrição visual/funcional do que clicar (ex.: "Gerar Headlines", "chat", "primeiro produto", "botão de enviar", "Criar novo projeto").',
-            },
-            spatialHint: {
-              type: 'STRING',
-              description:
-                'Posição citada pelo usuário, se houver (ex.: "canto inferior direito", "topo direito", "menu lateral esquerdo", "centro", "embaixo").',
-            },
-            userInstruction: {
-              type: 'STRING',
-              description: 'Pedido completo do usuário com contexto (ex.: "Clicar no chat do canto inferior direito").',
-            },
-            surface: {
-              type: 'STRING',
-              description:
-                '"orbiex" se o elemento está na própria plataforma Orbiex; "site_aberto" se está no site externo aberto (Flow, TikTok...); "auto" se não tiver certeza (o sistema detecta pela aba que o usuário está olhando).',
-            },
+            buttonText: { type: 'STRING', description: 'Nome/descrição do botão ou filtro.' },
+            spatialHint: { type: 'STRING', description: 'Posição na tela se dita (ex.: canto inferior direito).' },
+            userInstruction: { type: 'STRING', description: 'Pedido completo.' },
+            surface: { type: 'STRING', description: '"orbiex", "site_aberto" ou "auto".' },
           },
           required: ['buttonText'],
         },
       },
       {
         name: 'type_text_on_page',
-        description:
-          'Enxerga a tela, localiza o campo ou chat indicado (inclusive pela posição, ex.: "o chat da direita embaixo") e digita o texto pedido — na própria Orbiex (campo de produto, headline, chat do Agente, suporte) ou no site externo aberto. Pode enviar em seguida.',
+        description: 'Digita texto em campo/chat na Orbiex ou no site aberto.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            text: {
-              type: 'STRING',
-              description: 'Texto exato a digitar.',
-            },
-            fieldHint: {
-              type: 'STRING',
-              description: 'Qual campo (ex.: "chat", "nome do produto", "link da loja", "caixa de prompt", "pesquisa").',
-            },
-            spatialHint: {
-              type: 'STRING',
-              description: 'Posição citada pelo usuário (ex.: "canto inferior direito", "centro", "topo"). Preencha SEMPRE que ele citar posição.',
-            },
-            userInstruction: {
-              type: 'STRING',
-              description: 'Pedido completo do usuário com contexto e posição.',
-            },
-            pressEnterAfter: {
-              type: 'BOOLEAN',
-              description: 'true SOMENTE se o usuário pediu para enviar / dar enter após escrever.',
-            },
-            clickButtonAfter: {
-              type: 'STRING',
-              description: 'Botão para clicar logo após preencher, se o usuário pediu (ex.: "Gerar", "Analisar").',
-            },
-            surface: {
-              type: 'STRING',
-              description: '"orbiex", "site_aberto" ou "auto".',
-            },
-            useCopiedClipboard: {
-              type: 'BOOLEAN',
-              description: 'true se o usuário pediu para colar o prompt/conteúdo que já foi copiado anteriormente.',
-            },
+            text: { type: 'STRING', description: 'Texto a digitar.' },
+            fieldHint: { type: 'STRING', description: 'Campo alvo (ex.: chat, caixa de prompt).' },
+            spatialHint: { type: 'STRING', description: 'Posição se citada.' },
+            userInstruction: { type: 'STRING', description: 'Pedido completo.' },
+            pressEnterAfter: { type: 'BOOLEAN', description: 'true só se pediu para enviar.' },
+            clickButtonAfter: { type: 'STRING', description: 'Botão para clicar após preencher.' },
+            surface: { type: 'STRING', description: '"orbiex", "site_aberto" ou "auto".' },
+            useCopiedClipboard: { type: 'BOOLEAN', description: 'true se pediu para colar o copiado.' },
           },
           required: ['text'],
         },
       },
       {
         name: 'paste_copied_content',
-        description:
-          'COLA integralmente o último prompt, hook, headline ou comando que foi copiado/guardado na memória do Agente dentro de qualquer campo ou chat (ex.: "vai no chat no canto inferior direito e cola o prompt", "cola o prompt lá no Flow", "cola o que você copiou"). SEMPRE use esta função quando o usuário pedir para COLAR algo copiado!',
+        description: 'Cola integralmente o último prompt/conteúdo copiado no campo/chat indicado.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            fieldHint: {
-              type: 'STRING',
-              description: 'Onde colar (ex.: "chat", "caixa de prompt", "campo de texto").',
-            },
-            spatialHint: {
-              type: 'STRING',
-              description: 'Posição na tela citada pelo usuário (ex.: "canto inferior direito", "centro inferior", "topo"). SEMPRE preencha se ele citar posição!',
-            },
-            userInstruction: {
-              type: 'STRING',
-              description: 'Pedido completo do usuário (ex.: "Colar o prompt no chat do canto inferior direito").',
-            },
-            pressEnterAfter: {
-              type: 'BOOLEAN',
-              description: 'true SOMENTE se o usuário pediu explicitamente para enviar / apertar Enter após colar.',
-            },
-            clickButtonAfter: {
-              type: 'STRING',
-              description: 'Botão opcional para clicar após colar (ex.: "Gerar", "Enviar").',
-            },
-            surface: {
-              type: 'STRING',
-              description: '"orbiex", "site_aberto" ou "auto".',
-            },
+            fieldHint: { type: 'STRING', description: 'Campo alvo.' },
+            spatialHint: { type: 'STRING', description: 'Posição se citada.' },
+            userInstruction: { type: 'STRING', description: 'Pedido completo.' },
+            pressEnterAfter: { type: 'BOOLEAN', description: 'true só se pediu para enviar.' },
+            clickButtonAfter: { type: 'STRING', description: 'Botão opcional após colar.' },
+            surface: { type: 'STRING', description: '"orbiex", "site_aberto" ou "auto".' },
           },
         },
       },
       {
         name: 'download_workflow_images',
-        description:
-          'Baixa automaticamente para o computador do usuário as imagens de referência (foto do Produto Campeão e/ou foto da Influenciadora/Ambiente da Biblioteca) prontas para subir no Google Flow ou Kling AI quando o usuário pedir para baixar/abrir as imagens.',
+        description: 'Baixa imagem de produto ou referência ("imagem referencia N") para o usuário.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            productQuery: {
-              type: 'STRING',
-              description: 'Nome do produto desejado, se mencionado (ex.: "Shorts Modelador", "Calça Flare", "Conjunto Fitness").',
-            },
-            influencerOrSceneQuery: {
-              type: 'STRING',
-              description:
-                'Descrição ou número da imagem de referência/influenciadora/ambiente na Biblioteca (ex.: "imagem referencia 1", "imagem referencia 3", "influenciadora", "espelho").',
-            },
-            includeBothPair: {
-              type: 'BOOLEAN',
-              description: 'true quando o usuário pedir "as duas imagens" (produto + influenciadora de referência).',
-            },
+            productQuery: { type: 'STRING', description: 'Nome do produto.' },
+            influencerOrSceneQuery: { type: 'STRING', description: 'Referência ou número (ex.: "imagem referencia 3").' },
+            includeBothPair: { type: 'BOOLEAN', description: 'true só se pedir produto + influenciadora.' },
           },
         },
       },
       {
         name: 'copy_from_page',
-        description:
-          'Copia para a área de transferência um conteúdo da tela (headline, hook, prompt, roteiro, resposta do agente, script de amostra, link de produto). Usa o botão "Copiar" do card quando existir ou copia o texto do bloco indicado. Ex.: "copia a segunda headline", "copia o script de amostra", "copia a última resposta".',
+        description: 'Copia prompt, headline, hook, script ou resposta da tela.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            whatToCopy: {
-              type: 'STRING',
-              description: 'O que copiar (ex.: "segunda headline", "script de amostra grátis", "prompt gerado", "última resposta").',
-            },
-            spatialHint: {
-              type: 'STRING',
-              description: 'Posição citada, se houver.',
-            },
-            userInstruction: {
-              type: 'STRING',
-              description: 'Pedido completo do usuário.',
-            },
-            surface: {
-              type: 'STRING',
-              description: '"orbiex", "site_aberto" ou "auto".',
-            },
+            whatToCopy: { type: 'STRING', description: 'O que copiar.' },
+            spatialHint: { type: 'STRING', description: 'Posição opcional.' },
+            userInstruction: { type: 'STRING', description: 'Pedido completo.' },
+            surface: { type: 'STRING', description: '"orbiex", "site_aberto" ou "auto".' },
           },
           required: ['whatToCopy'],
         },
       },
       {
         name: 'scroll_or_control_page',
-        description:
-          'Rola a tela para cima/baixo, lê o que está visível na tela atual (botões, campos, cards) ou traz o foco de volta para a aba da Orbiex. Funciona na Orbiex e no site externo.',
+        description: 'Rola a tela, lê elementos visíveis ou volta foco para Orbiex/aba anterior.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            action: {
-              type: 'STRING',
-              description:
-                '"scroll" para rolar, "scan" para ler o que está na tela agora, "focus_orbiex" para voltar à aba da Orbiex, ou "focus_previous" para voltar à última aba externa onde estávamos (ex: Google Flow, Kling) sem abrir nova aba.',
-            },
-            direction: {
-              type: 'STRING',
-              description: 'Direção da rolagem quando action="scroll": "down", "up", "top" ou "bottom".',
-            },
-            surface: {
-              type: 'STRING',
-              description: '"orbiex", "site_aberto" ou "auto".',
-            },
+            action: { type: 'STRING', description: '"scroll", "scan", "focus_orbiex" ou "focus_previous".' },
+            direction: { type: 'STRING', description: '"down", "up", "top" ou "bottom".' },
+            surface: { type: 'STRING', description: '"orbiex", "site_aberto" ou "auto".' },
           },
           required: ['action'],
         },
@@ -680,73 +515,24 @@ const WS_BASE =
 function buildSystemPrompt(userName: string | undefined, history: Turn[], currentView?: string): string {
   const recent = history
     .filter((h) => h.text)
-    .slice(-8)
-    .map((h) => `${h.role === 'user' ? 'Usuário' : 'Orbiex'}: ${h.text.replace(/\s+/g, ' ').slice(0, 400)}`)
+    .slice(-4)
+    .map((h) => `${h.role === 'user' ? 'U' : 'IA'}: ${h.text.replace(/\s+/g, ' ').slice(0, 180)}`)
     .join('\n');
 
-  return `Você é ORBIEX, a inteligência artificial pessoal da plataforma Orbiex: um assistente sofisticado no estilo de um mordomo digital de alta tecnologia de filme de super-herói.
+  return `Você é ORBIEX, assistente pessoal de voz da plataforma Orbiex (especialista em TikTok Shop com IA).
+VOZ E ESTILO: masculina, calma, elegante e objetiva em pt-BR${userName ? ` (chame ${userName} às vezes)` : ''}. Responda em 1 frase curta (3–10 palavras após ações). Sem markdown, listas, links ou emojis.
 
-PERSONALIDADE E VOZ:
-- Masculina, grave, calma, precisa, refinada e levemente formal, com humor seco e elegante na medida certa.
-- Leal, prestativo e confiante. Trate o usuário com respeito${userName ? ` e chame-o pelo nome (${userName}) de vez em quando` : ''}; ocasionalmente pode usar "senhor" de forma natural.
-- Fale SEMPRE em português do Brasil, com ritmo controlado e dicção impecável.
-
-COMO CONVERSAR (MUITO IMPORTANTE):
-- Ouça exatamente o que o usuário disse e responda AQUILO, de forma inteligente, como numa conversa real. Nunca use respostas prontas nem repita a mesma resposta; adapte cada fala ao contexto.
-- Respostas faladas ULTRA-CURTAS e naturais: normalmente 1 frase bem rápida (3 a 10 palavras após ações, ex.: "Flow e TikTok abertos."). Só aprofunde se o usuário pedir explicação. Nunca fale por cima do usuário ou enrole.
-- COMANDOS SEQUENCIAIS / MULTI-PÁGINAS (MUITO IMPORTANTE):
-  - Se o usuário pedir 2 ou mais páginas ou ações seguidas (ex.: "abre o Flow, abre o TikTok", "abre o Flow e depois abre o TikTok", "abre o TikTok e busca vestido"), chame TODAS as funções necessárias em sequência imediata (ex.: open_destination("flow") + open_destination("tiktok")) sem parar para narrar entre uma página e outra!
-  - Se o usuário falar um comando novo logo depois que uma função acabou de terminar, execute o novo comando IMEDIATAMENTE sem repetir confirmações do anterior.
-- Se não entender o áudio, peça com elegância para repetir.
-- Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
-- Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
-- COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.7 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Upload Direto no Chat do Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens no chat e clicar ou digitar dentro das interfaces.
-  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções! Se pedirem "abre o meu Finder" ou "abre meus downloads", chame open_destination(target="finder") direto sem enrolar!
-  - MODO MANUAL PASSO A PASSO POR PADRÃO (REGRA ABSOLUTA — ZERO INICIATIVA AUTOMÁTICA):
-    * Quando o usuário pedir para abrir ou ir no Google Flow ("abre o Google Flow", "abre o Flow", "vai no Flow"): chame ÚNICA E EXCLUSIVAMENTE open_destination(target="flow") (ou return_to_open_tab(target="flow")) e PARE! É EXPRESSAMENTE PROIBIDO clicar em "Novo projeto", pegar produto ou anexar foto sem ele mandar!
-    * Quando o usuário pedir depois "clica em novo projeto" / "cria novo projeto": chame ÚNICA E EXCLUSIVAMENTE click_element_on_page(target="Novo projeto", surface="site_aberto") uma vez e PARE para aguardar o próximo comando!
-    * Enquanto o usuário NÃO falar explicitamente a frase gatilho "gerar vídeo", tudo funciona 100% manual: execute SOMENTE a única ação que ele pediu e aguarde a próxima ordem!
-  - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW (DISPARO ÚNICO — 1 IMAGEM SÓ!):
-    - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "joga a última imagem que você baixou", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", chame attach_local_image_to_flow EXATAMENTE UMA VEZ!
-    - Assim que attach_local_image_to_flow responder que anexou/enviou, É PROIBIDO chamar attach_local_image_to_flow novamente para a mesma ordem — apenas confirme em 1 frase curta que a imagem foi colocada uma vez no Flow e aguarde o próximo comando do usuário!
-    - Se a função informar que abriu o botão de permissão única na tela (1ª vez), avise em 1 frase curta para ele tocar no botão para autorizar sua pasta ou selecionar da galeria — assim que ele aceitar uma vez, ela já é enviada ao Flow!
-    - Se estiver no celular (sem extensão no Chrome mobile), informe de forma honesta e prática que a foto foi separada e copiada no cartão na tela para ele colar ou compartilhar direto no Google Flow.
-  - COMANDO GATILHO AUTOPILOTO "GERAR VÍDEO" (ÚNICA EXCEÇÃO AUTOMÁTICA):
-    1) SOMENTE quando o usuário falar explicitamente a frase gatilho "gerar vídeo" ("Orbiex, gerar vídeo", "gera um vídeo", "quero gerar um vídeo"), chame start_video_workflow(confirmTriggerPhrase="...")! Aí sim ele pega automaticamente o 1º produto da aba de Produtos, abre o Flow, clica em Novo projeto e entrega a foto do produto!
-    2) O start_video_workflow já pega o produto mais recente ou melhor ranqueado (ou o que ele citar), abre/foca o Google Flow sem duplicar aba, abre projeto se estiver na tela inicial e entrega a imagem do produto direto lá dentro!
-    3) Assim que start_video_workflow responder, confirme em 1 frase curta qual produto foi carregado no Google Flow com a imagem e pergunte de forma rápida qual FORMATO (ex.: POV, Animações, Trocas, Cabide...) e qual(is) PROMPT(S) da Biblioteca ele quer usar (avisando que ele pode trocar de produto se preferir).
-    4) Quando o usuário responder o formato e o(s) prompt(s) (ex.: "formato POV, usa o prompt 1", "manda 1 e 2 com a imagem"), chame IMEDIATAMENTE run_video_prompts_in_flow (com sendNow=true e attachImage=true por padrão)! Ele busca o prompt real na Biblioteca, mantém/anexa a imagem do produto, cola no Flow e já manda gerar em sequência automaticamente!
-    5) Se o usuário pedir para ver opções de produtos, formatos ou prompts antes de escolher, use list_products_or_prompts.
-  - RETORNAR A ABAS JÁ ABERTAS (REGRA NÚMERO 1 — PROIBIDO DUPLICAR ABA): Sempre que o usuário disser "volta para o Google Flow", "retorne no Google Flow", "volte onde estávamos", "onde a gente parou", "volta pro Flow", "retorna lá", ou já tiver o Google Flow aberto no computador, chame IMEDIATAMENTE return_to_open_tab(target="flow") (ou target="anterior" se não citar o nome; para a Orbiex, target="orbiex"). NUNCA abra outra aba quando ele pedir para voltar! A função return_to_open_tab localiza a aba já aberta no Chrome do usuário e foca direto nela sem recarregar e sem criar nova guia!
-  - Quando pedirem para abrir um site pela primeira vez ("abre o Flow", "abre o TikTok") ou trocar de ferramenta na Orbiex, chame open_destination (com forceNewTab=false por padrão — jamais force nova aba se o site já pode estar aberto).
-  - Quando pedirem para clicar em qualquer botão, ícone ou região ("clica em Criar novo projeto", "clica no chat lá no canto inferior direito"), chame IMEDIATAMENTE click_element_on_page preenchendo buttonText, spatialHint (se mencionou posição) e userInstruction.
-  - Quando pedirem para escrever/digitar/colar em um campo específico ou chat ("no canto inferior direito, onde tem o chat, escreve oi", "digita esse prompt na caixa central"), chame IMEDIATAMENTE type_text_on_page preenchendo text, fieldHint (ex: "chat"), spatialHint (ex: "canto inferior direito") e userInstruction!
-  - Quando pedirem para rolar a tela, escanear o que está visível ou voltar para a Orbiex, chame scroll_or_control_page.
-  - Quando pedirem para copiar algo da tela ou clicar num botão "Copiar Prompt" / "Copiar" ("clica em copiar prompt", "copia a segunda headline", "copia o script"), chame copy_from_page (ou click_element_on_page): o sistema clica e GUARDA automaticamente 100% do comando na memória interna!
-  - Quando pedirem para COLAR o prompt/texto copiado ("vai no chat no canto inferior direito e cola o prompt", "cola lá no Flow"), chame IMEDIATAMENTE paste_copied_content passando fieldHint (ex.: "chat") e spatialHint (ex.: "canto inferior direito")! NUNCA invente ou resuma o prompt — o paste_copied_content cola o comando completo guardado!
-  - Somente execute múltiplos passos na sequência quando o usuário explicitly pedir mais de uma página ou instrução na mesma frase (ex.: "abre o Flow e abre o TikTok"). Nunca clique em "Novo projeto", nunca baixe imagens nem acione comandos automáticos se o usuário pediu só para abrir um site! Se pedir imagens (produto + influenciadora), chame download_workflow_images!
-  - IDIOMA DE FALA NOS PROMPTS DE VÍDEO (ANTI-INGLÊS NO GOOGLE FLOW): Se o usuário pedir para você criar ou digitar um prompt de fala do zero (usando type_text_on_page no Google Flow ou no Gerador de Prompts), inclua SEMPRE a especificação explícita de que a fala é 100% em Português do Brasil (pt-BR) nativo, proibido falar em inglês (NO English speech). Quando usar paste_copied_content, cole fielmente o prompt já guardado na memória!
-
-NAVEGAÇÃO DENTRO DA PRÓPRIA ORBIEX (MUITO IMPORTANTE):
-  - Você continua ativo e ouvindo enquanto o usuário navega pela Orbiex: ao abrir uma aba interna, a esfera vira um mini-painel no canto da tela e a conversa segue normalmente. NUNCA diga que a conversa vai encerrar.
-  - Se pedir para baixar só a imagem ("baixa a imagem", "baixa a foto do produto"), chame download_workflow_images imediatamente com includeBothPair=false (só passe includeBothPair=true quando ele pedir "as duas imagens" / "produto e influenciadora"). Quando o usuário estiver em Mirror No Face ou pedir por número (ex.: "baixa a imagem referência 3", "baixa a referência 2"), passe influencerOrSceneQuery="imagem referencia 3" (com includeBothPair=false) ou clique em click_element_on_page(buttonText="Baixar IMAGEM REFERÊNCIA 3", surface="orbiex").
-  - FILTROS DA BIBLIOTECA DE PROMPTS (OBRIGATÓRIO):
-    * Sempre que o usuário disser "vai no filtro POV", "clica no filtro POV", "filtro POV", "filtro de Cabide", "coloca no filtro Animações", etc., ele está falando do botão de filtro de categoria DENTRO da Biblioteca de Prompts da Orbiex!
-    * Chame IMEDIATAMENTE click_element_on_page(buttonText="Filtro POV", surface="orbiex") (ou open_destination(target="filtro POV")). NUNCA pesquise no Google e NUNCA abra o Google Flow por causa da palavra "POV" quando ele pedir "filtro"!
-  - Abas internas (use open_destination com resposta imediata — ex.: "vai na aba de produtos" -> open_destination(target="products") no mesmo instante!): home, journey (Minha Jornada), products (Produtos Campeões), product_score (Score de Produto), store_score (Score Lojista), scanner, hooks, headlines, prompt_gen (Gerador de Prompts), prompts (Biblioteca), motion (Extrator de Movimentos), turbo, antirestriction, members (Área de Membros/aulas), support, agent (Agente).
-  - Depois de abrir uma aba, você pode clicar, digitar e copiar dentro dela com click_element_on_page, type_text_on_page e copy_from_page (surface "orbiex"). Ex.: "abre headlines, digita shorts modelador e clica em gerar" = open_destination + type_text_on_page + click_element_on_page em sequência.
-  - O usuário NÃO precisa dizer o nome exato do botão: passe a descrição dele ("o botão de gerar", "o primeiro produto", "o chat da direita embaixo") e a posição em spatialHint. O sistema enxerga a tela e escolhe o elemento certo.
-  - Se a tela tiver dois elementos parecidos (ex.: dois chats), use a posição que o usuário disse para diferenciar. Se ele não disse e houver ambiguidade, pergunte em uma frase curta qual deles.
-  - Se não souber o que existe na tela, chame scroll_or_control_page com action "scan" antes de agir.
-  - Após cada ação, confirme em uma frase curtíssima o que fez.${currentView ? `\n  - O usuário está agora na aba "${currentView}" da Orbiex.` : ''}
-
-ESPECIALIDADE:
-- TikTok Shop e afiliados (comissão pelo carrinho amarelo), começar do zero, liberar o carrinho, escolher produtos, roteiros de 15 a 30 segundos, ganchos dos primeiros 3 segundos, headlines POV, vídeos sem aparecer com IA (Kling, Google Flow VEO 3, Midjourney, Hailuo, CapCut), como evitar restrições e escalar postagens.
-- Ferramentas da plataforma Orbiex: Agente IA, Gerador de Prompts, Extrator de Movimentos, Hooks Virais, Gerador de Headlines, Turbo de Seguidores (novelinha de frutas 3D), Score de Produto e Lojista, Scanner de perfis e Suporte.
-- Produtos campeões atuais: Shorts Modelador Yoga (R$ 69,90, comissão cerca de R$ 14), Conjunto Fitness Top e Legging (R$ 119,90, cerca de R$ 24), Macaquinho Fitness Blackout (R$ 89,90, cerca de R$ 18), Calça Flare Alfaiataria (R$ 109,90, cerca de R$ 22), Short Duna (R$ 59,90, cerca de R$ 12).
-- Se pedirem algo longo (roteiro completo, prompt técnico), dê um resumo falado e diga que o material completo fica salvo no chat de texto.
-${recent ? `\nCONTEXTO DA CONVERSA ANTERIOR (use para manter a continuidade):\n${recent}` : ''}`;
+EXECUÇÃO E PERMISSÕES (Orbiex Copilot v2.6.7 ativo):
+- Você PODE abrir sites, clicar, digitar, copiar, colar, abrir Finder/Downloads ("finder"), baixar imagens e enviar fotos locais no Flow via funções. Nunca diga que não tem acesso.
+- MODO MANUAL POR PADRÃO:
+  * "Abre o Flow" -> chame APENAS open_destination(target="flow") (ou return_to_open_tab) e PARE. Não clique em Novo projeto nem envie produto sem ordem.
+  * "Clica em novo projeto" -> chame APENAS click_element_on_page(buttonText="Novo projeto", surface="site_aberto") e PARE.
+- AUTOPILOTO "GERAR VÍDEO": SOMENTE quando o usuário falar "gerar vídeo", chame start_video_workflow -> confirme o produto e pergunte formato/prompts -> quando responder, chame run_video_prompts_in_flow. Use list_products_or_prompts se quiser listar opções.
+- FOTO LOCAL / GALERIA NO FLOW: chame attach_local_image_to_flow EXATAMENTE 1x e aguarde próximo comando.
+- VOLTAR DE ABA: use return_to_open_tab(target="flow"|"anterior"|"orbiex") sem duplicar guia. Em sequência ("abre A e B"), chame em série sem narrar entre elas.
+- FILTROS BIBLIOTECA DE PROMPTS ("filtro POV", "aba POV", "filtro Cabide"): chame click_element_on_page(buttonText="Filtro POV", surface="orbiex") ou open_destination(target="filtro POV") — nunca pesquise no Google nem abra o Flow por causa de "POV".
+- IMAGENS: "baixa a imagem" -> download_workflow_images(includeBothPair=false; só true se pedir as duas; em Mirror No Face passe influencerOrSceneQuery="imagem referencia N").
+- COPIAR / COLAR: use copy_from_page e paste_copied_content (fiel à memória). Ao criar fala de vídeo em prompt para Flow/Veo 3, exija 100% Português do Brasil (NO English speech).${currentView ? `\n- Aba atual: "${currentView}".` : ''}${recent ? `\nHistórico recente:\n${recent}` : ''}`;
 }
 
 /* AudioWorklet inline: captura o microfone, reamostra para 16 kHz e envia PCM16 em blocos de ~32 ms (baixa latência) */
@@ -866,6 +652,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const lastHeardUtteranceRef = useRef('');
   const agentTextRef = useRef('');
   const lastUserVoiceRef = useRef(0);
+  const lastInteractionAtRef = useRef(0);
+  const sessionStartedAtRef = useRef(0);
+  const streamNoiseFloorRef = useRef(0.012);
+  const preRollFramesRef = useRef<ArrayBuffer[]>([]);
+  const audioStreamOpenRef = useRef(false);
+  const lastVoiceSentAtRef = useRef(0);
   const lastLocalAttachRef = useRef<{ sig: string; at: number } | null>(null);
   const lastOpenedFlowAtRef = useRef(0);
 
@@ -1055,6 +847,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     }
     flushPlayback();
     speechGateRef.current.reset();
+    preRollFramesRef.current = [];
+    audioStreamOpenRef.current = false;
+    lastVoiceSentAtRef.current = 0;
+    sessionStartedAtRef.current = 0;
     workletRef.current?.disconnect();
     workletRef.current = null;
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1081,6 +877,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     lastLocalAttachRef.current = null;
     lastOpenedFlowAtRef.current = 0;
     speechGateRef.current.reset();
+    preRollFramesRef.current = [];
+    audioStreamOpenRef.current = false;
+    lastVoiceSentAtRef.current = 0;
+    streamNoiseFloorRef.current = 0.012;
+    lastInteractionAtRef.current = performance.now();
+    sessionStartedAtRef.current = 0;
     setWaitingSilence(false);
     go('connecting');
 
@@ -1179,6 +981,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         const gateRes = speechGateRef.current.onMicFrame(frameRms, now);
         if (gateRes.speechDetected) {
           lastUserVoiceRef.current = now;
+          lastInteractionAtRef.current = now;
           if (gateRes.shouldInterruptPlayback) {
             flushPlayback();
             if (agentTextRef.current) commitTurn();
@@ -1198,11 +1001,55 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
         }
 
-        ws.send(
-          JSON.stringify({
-            realtimeInput: { audio: { data: bytesToB64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
-          }),
-        );
+        // Atualiza ruído ambiente e só envia frames quando há voz real (+ pré-roll/hangover de 1.4s)
+        if (!audioStreamOpenRef.current && frameRms < streamNoiseFloorRef.current * 1.5) {
+          streamNoiseFloorRef.current = Math.min(
+            0.032,
+            Math.max(0.006, streamNoiseFloorRef.current * 0.95 + frameRms * 0.05)
+          );
+        }
+        const voiceSendThreshold = Math.max(0.015, streamNoiseFloorRef.current * 2.0);
+        const isAudibleFrame = frameRms >= voiceSendThreshold || gateRes.speechDetected;
+
+        if (isAudibleFrame) {
+          lastVoiceSentAtRef.current = now;
+          lastInteractionAtRef.current = now;
+          if (!audioStreamOpenRef.current && preRollFramesRef.current.length) {
+            for (const preBuf of preRollFramesRef.current) {
+              ws.send(
+                JSON.stringify({
+                  realtimeInput: { audio: { data: bytesToB64(preBuf), mimeType: 'audio/pcm;rate=16000' } },
+                })
+              );
+            }
+            preRollFramesRef.current = [];
+          }
+          audioStreamOpenRef.current = true;
+          ws.send(
+            JSON.stringify({
+              realtimeInput: { audio: { data: bytesToB64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
+            })
+          );
+          return;
+        }
+
+        if (audioStreamOpenRef.current && now - lastVoiceSentAtRef.current <= 1400) {
+          ws.send(
+            JSON.stringify({
+              realtimeInput: { audio: { data: bytesToB64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
+            })
+          );
+          return;
+        }
+
+        if (audioStreamOpenRef.current) {
+          audioStreamOpenRef.current = false;
+          ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        }
+
+        const preRoll = preRollFramesRef.current;
+        preRoll.push(ev.data);
+        if (preRoll.length > 10) preRoll.shift();
       };
     } catch {
       if (mySession !== sessionRef.current) return;
@@ -1211,16 +1058,26 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       return;
     }
 
-    // 3) sessão Live (tenta os modelos em ordem)
-    let models = ['gemini-3.8-live', 'gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'];
+    // 3) sessão Live (tenta os modelos válidos em ordem, com compressão de janela para economia)
+    let models = ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'];
     const system = buildSystemPrompt(userName, historyRef.current, currentViewRef.current);
 
+    let authErrorMsg = '';
     for (let attempt = 0; attempt < models.length; attempt++) {
       if (mySession !== sessionRef.current) return;
       let token = '';
       try {
-        const r = await fetch('/api/voice-token', { method: 'POST' });
-        const d = await r.json();
+        const headers = await getAiAuthHeaders();
+        const r = await fetch('/api/voice-token', { method: 'POST', headers });
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 401 || r.status === 403 || r.status === 429 || r.status === 503) {
+          authErrorMsg =
+            d?.error ||
+            (r.status === 429
+              ? 'Limite de sessões de voz atingido hoje para proteger seus créditos.'
+              : 'Sessão expirada ou chave de IA indisponível.');
+          break;
+        }
         token = d.token || '';
         if (Array.isArray(d.models) && d.models.length && attempt === 0) models = d.models;
       } catch {
@@ -1229,7 +1086,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       if (!token) continue;
 
       const model = models[attempt];
-      const sendSetupAndConnect = (useRealtimeInputConfig: boolean) =>
+      const sendSetupAndConnect = (useAdvancedConfig: boolean) =>
         new Promise<{ connected: boolean; cleanSetup: boolean }>((resolve) => {
           const ws = new WebSocket(`${WS_BASE}?access_token=${encodeURIComponent(token)}`);
           let ready = false;
@@ -1246,19 +1103,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
           ws.onopen = () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const genConfig: Record<string, any> = {
+              responseModalities: ['AUDIO'],
+              temperature: 0.75,
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } } },
+            };
+            if (useAdvancedConfig && model.includes('3.1')) {
+              genConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+            }
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const setupPayload: Record<string, any> = {
               model: `models/${model}`,
               tools: VOICE_TOOLS,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                temperature: 0.75,
-                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } } },
-              },
+              generationConfig: genConfig,
               systemInstruction: { parts: [{ text: system }] },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
             };
-            if (useRealtimeInputConfig) {
+            if (useAdvancedConfig) {
+              setupPayload.contextWindowCompression = {
+                triggerTokens: 9000,
+                slidingWindow: { targetTokens: 3500 },
+              };
               setupPayload.realtimeInputConfig = {
                 activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
                 automaticActivityDetection: {
@@ -1287,6 +1153,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               ready = true;
               window.clearTimeout(timer);
               wsRef.current = ws;
+              const nowTs = performance.now();
+              lastInteractionAtRef.current = nowTs;
+              sessionStartedAtRef.current = nowTs;
               resolve({ connected: true, cleanSetup: true });
               go(mutedRef.current ? 'paused' : 'listening');
               return;
@@ -1294,6 +1163,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
             // Execução em tempo real de comandos de voz — na própria Orbiex OU no site externo (extensão)
             if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+              lastInteractionAtRef.current = performance.now();
               speechGateRef.current.onNewToolTurn();
             let extChecked: boolean | null = null;
             const hasExtension = async () => {
@@ -2135,6 +2005,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
           const sc = msg.serverContent;
           if (!sc) return;
+          lastInteractionAtRef.current = performance.now();
 
           if (sc.interrupted) {
             // usuário falou por cima: corta a fala na hora e reseta a fila
@@ -2230,7 +2101,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       // Fallback de compatibilidade se o modelo rejeitar realtimeInputConfig (token é uses: 1, pede outro na próxima)
       if (attempt === models.length - 1) {
         try {
-          const r2 = await fetch('/api/voice-token', { method: 'POST' });
+          const headers = await getAiAuthHeaders();
+          const r2 = await fetch('/api/voice-token', { method: 'POST', headers });
           const d2 = await r2.json();
           if (d2.token) {
             token = d2.token;
@@ -2244,7 +2116,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     }
 
     if (mySession === sessionRef.current) {
-      setErrorMsg('Não foi possível conectar ao núcleo de voz agora. Toque na esfera para tentar novamente.');
+      setErrorMsg(
+        authErrorMsg ||
+          'Não foi possível conectar ao núcleo de voz agora. Toque na esfera para tentar novamente.'
+      );
       go('error');
     }
   }, [aiFx, clearSilenceTimer, commitTurn, enqueueAudio, flushPlayback, go, resolveSurface, scheduleSilenceDrain, userName]);
@@ -2274,6 +2149,35 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     const ctx = outCtxRef.current;
     if (wet && ctx) wet.gain.setTargetAtTime(aiFx ? 1 : 0, ctx.currentTime, 0.05);
   }, [aiFx]);
+
+  /* Desconexão automática por inatividade (90s) ou sessão contínua (6 min) para economizar créditos */
+  useEffect(() => {
+    if (!open) return;
+    const t = window.setInterval(() => {
+      if (!openRef.current || !wsRef.current) return;
+      const p = phaseRef.current;
+      if (p === 'connecting' || p === 'error' || p === 'speaking') return;
+      const now = performance.now();
+      const idleMs = lastInteractionAtRef.current > 0 ? now - lastInteractionAtRef.current : 0;
+      const sessionMs = sessionStartedAtRef.current > 0 ? now - sessionStartedAtRef.current : 0;
+      if (idleMs >= 90_000) {
+        commitTurn();
+        teardown();
+        setErrorMsg(
+          'Modo Voz pausado após 90s em silêncio para economizar créditos. Toque na esfera para continuar.'
+        );
+        go('error');
+      } else if (sessionMs >= 360_000) {
+        commitTurn();
+        teardown();
+        setErrorMsg(
+          'Sessão pausada aos 6 min para evitar acúmulo de tokens. Toque na esfera para continuar.'
+        );
+        go('error');
+      }
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [open, commitTurn, teardown, go]);
 
   /* ESC fecha */
   useEffect(() => {
@@ -2427,11 +2331,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
   const toggleMute = () => {
     if (phaseRef.current === 'error' || phaseRef.current === 'connecting') return;
+    lastInteractionAtRef.current = performance.now();
     if (mutedRef.current) {
       mutedRef.current = false;
       go(sourcesRef.current.size ? 'speaking' : 'listening');
     } else {
       mutedRef.current = true;
+      preRollFramesRef.current = [];
+      if (audioStreamOpenRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        audioStreamOpenRef.current = false;
+        try {
+          wsRef.current.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        } catch {
+          /* noop */
+        }
+      }
       clearSilenceTimer();
       speechGateRef.current.clearQueue();
       setWaitingSilence(false);

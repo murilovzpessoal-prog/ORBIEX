@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V265__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V266__) return;
+  window.__ORBIEX_COPILOT_AGENT_V266__ = true;
   window.__ORBIEX_COPILOT_AGENT_V265__ = true;
   window.__ORBIEX_COPILOT_AGENT_V264__ = true;
   window.__ORBIEX_COPILOT_AGENT_V263__ = true;
@@ -373,7 +374,7 @@
       'width:7px;height:7px;border-radius:50%;background:radial-gradient(circle,#fff3c4 0%,#d4af37 70%);box-shadow:0 0 10px #d4af37;flex-shrink:0;';
 
     const label = document.createElement('span');
-    label.textContent = 'Orbiex Copilot v2.6';
+    label.textContent = 'Orbiex Copilot v2.6.6';
     hudBadgeTextEl = label;
 
     wrap.appendChild(dot);
@@ -395,7 +396,7 @@
     if (!hudBadgeTextEl) return;
     hudBadgeTextEl.textContent = text;
     setTimeout(() => {
-      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.6';
+      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.6.6';
     }, 3200);
   }
 
@@ -958,28 +959,53 @@
     return count;
   }
 
-  function hasUploadErrorToast() {
+  function hasUploadErrorToast(baseline = null) {
+    const snap = collectErrorSnapshot();
+    const list = Array.from(snap.messages);
+    if (!baseline) return list[0] || '';
+    const newMsg = list.find((m) => !baseline.messages.has(m));
+    if (newMsg) return newMsg;
+    if (snap.count > baseline.count) {
+      return list[list.length - 1] || 'Image upload failed.';
+    }
+    return '';
+  }
+
+  function collectErrorSnapshot() {
+    const messages = [];
     const all = collectElements(document);
     for (const el of all) {
       if (!isVisible(el)) continue;
-      const txt = norm(el.innerText || el.textContent || '');
-      if (!txt || txt.length > 180) continue;
-      if (/image upload failed|falha no upload|upload failed\. please try again/i.test(txt)) {
-        return true;
+      const role = (el.getAttribute?.('role') || '').toLowerCase();
+      const cls = String(el.className || '');
+      if (role !== 'alert' && role !== 'status' && !/snack|toast|error|failed/i.test(cls) && el.childElementCount > 4) {
+        continue;
+      }
+      const rawTxt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const txt = norm(rawTxt);
+      if (!txt || txt.length > 220) continue;
+      if (
+        /image upload failed|falha no upload|upload failed|failed to upload|violate our policies|not supported|too small|too large|unusual activity/i.test(
+          txt
+        )
+      ) {
+        messages.push(rawTxt);
       }
     }
-    return false;
+    return { count: messages.length, messages: new Set(messages) };
   }
 
-  async function waitForAttachmentIncrease(beforeCount, composerRoot, maxWaitMs = 1600) {
+  async function waitForAttachmentIncrease(beforeCount, composerRoot, maxWaitMs = 2000, baseline = null) {
     const step = 120;
     const tries = Math.max(1, Math.ceil(maxWaitMs / step));
     for (let i = 0; i < tries; i++) {
       await new Promise((r) => setTimeout(r, step));
-      if (hasUploadErrorToast()) return 'error_toast';
+      const errMsg = hasUploadErrorToast(baseline);
+      if (errMsg) return `error_toast:${errMsg}`;
       if (countAttachmentSignals(composerRoot) > beforeCount) {
         await new Promise((r) => setTimeout(r, 150));
-        if (hasUploadErrorToast()) return 'error_toast';
+        const lateErr = hasUploadErrorToast(baseline);
+        if (lateErr) return `error_toast:${lateErr}`;
         return true;
       }
     }
@@ -1237,11 +1263,18 @@
         }
         const rawType = magic || (mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg');
         const rawBlob = new Blob([bytes], { type: rawType });
-        const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
-        file = new File([normImg.blob], normImg.safeName, {
-          type: normImg.safeType,
-          lastModified: Date.now(),
-        });
+        if ((magic === 'image/jpeg' || magic === 'image/png') && bytes.length >= 512 && bytes.length <= 4 * 1024 * 1024) {
+          file = new File([rawBlob], sanitizeFlowFileName(fileName, magic), {
+            type: magic,
+            lastModified: Date.now(),
+          });
+        } else {
+          const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
+          file = new File([normImg.blob], normImg.safeName, {
+            type: normImg.safeType,
+            lastModified: Date.now(),
+          });
+        }
       } catch (err) {
         return {
           ok: false,
@@ -1257,6 +1290,8 @@
       const editableAncs = editable ? getDeepAncestors(editable, 4) : [];
       const composerRoot = editableAncs[Math.min(2, editableAncs.length - 1)] || editable?.parentElement || null;
       const beforeCount = countAttachmentSignals(composerRoot);
+      const errSnap = collectErrorSnapshot();
+      const baselineErrorMsgs = { count: errSnap.count, messages: errSnap.messages };
 
       const fileInputs = all.filter((el) => {
         if ((el.tagName || '').toLowerCase() !== 'input') return false;
@@ -1272,13 +1307,13 @@
       if (bestInput) {
         try {
           assignFilesToInput(bestInput, file);
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1250);
-          if (outcome === 'error_toast') {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1400, baselineErrorMsgs);
+          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
             return {
               ok: false,
               uploadRejectedByFlow: true,
               fileName: file.name,
-              error: 'O Google Flow recusou o upload ("Image upload failed"). Tente outra imagem ou mude no Flow para Frames.',
+              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
             };
           }
           if (outcome === true) {
@@ -1318,13 +1353,25 @@
       const dropTargets = [explicitDropZone, editable, outerComposer !== editable ? outerComposer : null].filter(Boolean);
 
       let didDrop = false;
+      let bubbledToOuter = false;
       for (const dropTarget of dropTargets) {
+        if (dropTarget === outerComposer && bubbledToOuter) break;
+        let seenOnOuter = false;
+        const watchOuterDrop = () => {
+          seenOnOuter = true;
+        };
+        if (dropTarget === editable && outerComposer && outerComposer !== editable && typeof outerComposer.addEventListener === 'function') {
+          outerComposer.addEventListener('drop', watchOuterDrop, { once: true });
+        }
         try {
           if (editable) {
             simulateRealClick(editable);
             if (typeof editable.focus === 'function') editable.focus();
             await new Promise((r) => setTimeout(r, 30));
           }
+          const r = dropTarget.getBoundingClientRect?.() || { left: 200, top: 500, width: 400, height: 80 };
+          const clientX = Math.round(r.left + Math.max(8, (r.width || 40) / 2));
+          const clientY = Math.round(r.top + Math.max(8, (r.height || 40) / 2));
           const dtDrop = new DataTransfer();
           dtDrop.items.add(file);
           for (const evType of ['dragenter', 'dragover', 'drop']) {
@@ -1333,18 +1380,26 @@
                 bubbles: true,
                 cancelable: true,
                 composed: true,
+                clientX,
+                clientY,
                 dataTransfer: dtDrop,
               })
             );
           }
           didDrop = true;
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1000);
-          if (outcome === 'error_toast') {
+          if (seenOnOuter) bubbledToOuter = true;
+          const outcome = await waitForAttachmentIncrease(
+            beforeCount,
+            composerRoot,
+            seenOnOuter ? 2400 : 1000,
+            baselineErrorMsgs
+          );
+          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
             return {
               ok: false,
               uploadRejectedByFlow: true,
               fileName: file.name,
-              error: 'O Google Flow mostrou "Image upload failed" ao soltar a imagem.',
+              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
             };
           }
           if (outcome === true) {
@@ -1361,12 +1416,16 @@
           }
         } catch {
           /* segue para o próximo alvo se o anterior não confirmou sinal */
+        } finally {
+          if (dropTarget === editable && outerComposer && outerComposer !== editable && typeof outerComposer.removeEventListener === 'function') {
+            outerComposer.removeEventListener('drop', watchOuterDrop);
+          }
         }
       }
 
-      // Caminho 3 (Paste direto no campo de chat focado — só roda se input e drop não tiverem gerado sinal na tela)
+      // Caminho 3 (Paste direto no campo de chat focado — só roda se drop não tiver atingido outerComposer)
       let didPaste = false;
-      if (editable) {
+      if (editable && !bubbledToOuter) {
         try {
           simulateRealClick(editable);
           if (typeof editable.focus === 'function') editable.focus();
@@ -1382,13 +1441,13 @@
             })
           );
           didPaste = true;
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200);
-          if (outcome === 'error_toast') {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1400, baselineErrorMsgs);
+          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
             return {
               ok: false,
               uploadRejectedByFlow: true,
               fileName: file.name,
-              error: 'O Google Flow mostrou "Image upload failed" ao colar a imagem.',
+              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
             };
           }
           if (outcome === true) {
@@ -1491,13 +1550,13 @@
       if (hiddenPortalInput) {
         try {
           assignFilesToInput(hiddenPortalInput, file);
-          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1100);
-          if (outcome === 'error_toast') {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200, baselineErrorMsgs);
+          if (typeof outcome === 'string' && outcome.startsWith('error_toast:')) {
             return {
               ok: false,
               uploadRejectedByFlow: true,
               fileName: file.name,
-              error: 'O Google Flow recusou o upload ("Image upload failed"). Tente outra foto ou mude no Flow para Frames.',
+              error: `Google Flow recusou "${file.name}": ${outcome.slice(12)}`,
             };
           }
           if (outcome === true) {

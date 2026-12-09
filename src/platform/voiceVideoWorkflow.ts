@@ -600,8 +600,9 @@ export async function runVideoPromptsInFlow(opts: {
       opts.onStatus?.(`Anexando produto no Flow (cena ${i + 1}/${prompts.length})...`);
       const fileName = buildSafeProductFilename(product.name);
       const resolvedImg = resolveAbsoluteImageUrl(product.image);
+      const isDataUrl = resolvedImg.startsWith('data:');
       const attachRes = await copilotAttachImage({
-        imageUrl: resolvedImg,
+        ...(isDataUrl ? { dataUrl: resolvedImg } : { imageUrl: resolvedImg }),
         fileName,
         promptFieldHint: 'prompt',
         preferFlow: true,
@@ -708,8 +709,9 @@ export async function runStartVideoWorkflow(opts: {
 
   opts.onStatus?.(`Entregando foto de "${product.name}" no Flow...`);
   const resolvedProductImg = resolveAbsoluteImageUrl(product.image);
+  const isProductDataUrl = resolvedProductImg.startsWith('data:');
   const attachRes = await copilotAttachImage({
-    imageUrl: resolvedProductImg,
+    ...(isProductDataUrl ? { dataUrl: resolvedProductImg } : { imageUrl: resolvedProductImg }),
     fileName,
     promptFieldHint: 'prompt',
     preferFlow: true,

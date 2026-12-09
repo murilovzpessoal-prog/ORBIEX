@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.5';
+const EXT_VERSION = '2.6.6';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 let attachInFlightPromise = null;
 let lastBgAttachKey = '';
@@ -77,6 +77,19 @@ async function normalizeImagePayloadInWorker(payload) {
     };
   }
   const rawType = magic || (mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg');
+
+  // JPEGs e PNGs já válidos (<= 4MB) seguem byte-a-byte originais sem re-encodificação de canvas no Service Worker
+  if ((magic === 'image/jpeg' || magic === 'image/png') && bytes.length >= 512 && bytes.length <= 4 * 1024 * 1024) {
+    return {
+      ok: true,
+      payload: {
+        ...payload,
+        base64Data: cleanB64,
+        mimeType: magic,
+        fileName: sanitizeAsciiFlowFilename(fileName, magic),
+      },
+    };
+  }
 
   if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') {
     let bmp = null;
@@ -276,27 +289,52 @@ async function mainWorldAttachToFlow(payload) {
     return out;
   }
 
-  function hasUploadErrorToast() {
+  function collectErrorSignals() {
     const all = collectAll(document);
+    const messages = [];
     for (const el of all) {
       if (!isVis(el)) continue;
-      const txt = norm(el.innerText || el.textContent || '');
-      if (!txt || txt.length > 180) continue;
-      if (/image upload failed|falha no upload|upload failed\. please try again/i.test(txt)) {
-        return true;
+      const role = (el.getAttribute?.('role') || '').toLowerCase();
+      const cls = String(el.className || '');
+      const isToastOrCard =
+        role === 'alert' ||
+        role === 'status' ||
+        /snack|toast|error|failed|mat-mdc-snack/i.test(cls) ||
+        el.childElementCount <= 4;
+      if (!isToastOrCard) continue;
+      const rawTxt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const txt = norm(rawTxt);
+      if (!txt || txt.length > 220) continue;
+      if (
+        /image upload failed|falha no upload|upload failed|failed to upload|violate our policies|not supported|too small|too large|unusual activity/i.test(
+          txt
+        )
+      ) {
+        messages.push(rawTxt);
       }
     }
-    return false;
+    const unique = Array.from(new Set(messages));
+    return { count: messages.length, messages: unique };
+  }
+
+  function isVisibleWithBg(el) {
+    if (!isVis(el)) return false;
+    return /url\(['"]?(blob:|data:|https:\/\/[^)]*(googleusercontent|storage\.googleapis))/i.test(
+      String(el.style?.backgroundImage || window.getComputedStyle(el)?.backgroundImage || '')
+    );
   }
 
   function countSignals(composerRoot) {
     const all = collectAll(document);
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
-    let count = 0;
+    let readyCount = 0;
+    let loadingCount = 0;
+    let tileCount = 0;
     for (const el of all) {
       const inComp = composerRoot ? composerRoot === el || Boolean(composerRoot.contains?.(el)) : false;
       const tag = (el.tagName || '').toLowerCase();
+      const cls = String(el.className || '');
       if (tag === 'img' && isVis(el)) {
         const src = el.getAttribute('src') || '';
         const r = el.getBoundingClientRect();
@@ -310,11 +348,11 @@ async function mainWorldAttachToFlow(payload) {
             /storage\.googleapis|googleusercontent/i.test(src) ||
             (inComp && r.top >= vh * 0.22))
         ) {
-          count++;
+          readyCount++;
         }
       } else if (tag === 'canvas' && isVis(el)) {
         const r = el.getBoundingClientRect();
-        if (r.width >= 24 && r.height >= 24 && r.top >= vh * 0.25) count++;
+        if (r.width >= 24 && r.height >= 24 && r.top >= vh * 0.25) readyCount++;
       } else if (tag === 'button' && isVis(el)) {
         const meta = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
         const txt = norm(el.innerText || el.textContent || '');
@@ -323,34 +361,67 @@ async function mainWorldAttachToFlow(payload) {
             (/image|imagem|frame|quadro|asset|anexo|ingredient|media|midia/.test(meta) || inComp)) ||
           (inComp && /^(close|cancel|x)$/.test(txt))
         ) {
-          count++;
+          readyCount++;
         }
-      } else if (
-        inComp &&
+      } else if (inComp && isVisibleWithBg(el)) {
+        readyCount++;
+      }
+      if (
         isVis(el) &&
-        ((el.getAttribute('role') || '').toLowerCase() === 'progressbar' ||
+        (tag === 'mat-spinner' ||
+          tag === 'mat-progress-spinner' ||
+          tag === 'mat-progress-bar' ||
+          (el.getAttribute('role') || '').toLowerCase() === 'progressbar' ||
           el.getAttribute('aria-busy') === 'true' ||
-          /url\(['"]?(blob:|data:|https:\/\/[^)]*(googleusercontent|storage\.googleapis))/i.test(
-            String(el.style?.backgroundImage || window.getComputedStyle(el)?.backgroundImage || '')
-          ))
+          /\b(loading|spinner|uploading|is-loading)\b/i.test(cls))
       ) {
-        count++;
+        loadingCount++;
+      }
+      if (
+        !inComp &&
+        isVis(el) &&
+        (/flow-media-grid-item|media-tile|asset-tile|tile-container/i.test(cls) ||
+          (tag !== 'button' && /uploaded image/i.test(norm(el.innerText || '')) && el.childElementCount <= 6))
+      ) {
+        tileCount++;
       }
     }
-    return count;
+    return { readyCount, loadingCount, tileCount };
   }
 
-  async function waitUploadOutcome(beforeCount, composerRoot, maxMs = 1000) {
+  async function waitUploadOutcome(baseline, composerRoot, maxMs = 2600) {
     const step = 120;
     const tries = Math.max(1, Math.ceil(maxMs / step));
+    let sawLoadingOrTile = false;
     for (let i = 0; i < tries; i++) {
       await new Promise((r) => setTimeout(r, step));
-      if (hasUploadErrorToast()) return { status: 'error_toast' };
-      if (countSignals(composerRoot) > beforeCount) {
-        await new Promise((r) => setTimeout(r, 150));
-        if (hasUploadErrorToast()) return { status: 'error_toast' };
+      const errNow = collectErrorSignals();
+      const newMsg = errNow.messages.find((m) => !baseline.errorMessages.has(m));
+      if (newMsg || errNow.count > baseline.errorCount) {
+        return {
+          status: 'error_toast',
+          errorText: newMsg || errNow.messages[errNow.messages.length - 1] || 'Image upload failed.',
+        };
+      }
+      const sigNow = countSignals(composerRoot);
+      if (sigNow.loadingCount > baseline.loadingCount || sigNow.tileCount > baseline.tileCount) {
+        sawLoadingOrTile = true;
+      }
+      if (sigNow.readyCount > baseline.readyCount) {
+        await new Promise((r) => setTimeout(r, 180));
+        const errAfter = collectErrorSignals();
+        const lateMsg = errAfter.messages.find((m) => !baseline.errorMessages.has(m));
+        if (lateMsg || errAfter.count > baseline.errorCount) {
+          return { status: 'error_toast', errorText: lateMsg || 'Image upload failed.' };
+        }
         return { status: 'increased' };
       }
+      if (sawLoadingOrTile && i >= 22) {
+        return { status: 'loading_started' };
+      }
+    }
+    if (sawLoadingOrTile) {
+      return { status: 'loading_started' };
     }
     return { status: 'unchanged' };
   }
@@ -456,7 +527,7 @@ async function mainWorldAttachToFlow(payload) {
     return { all, vh, editable, composerRoot, outerComposer, bestInput, hiddenPortalInput };
   }
 
-  async function tryAttachOnceOnInput(file, bestInput, beforeCount, composerRoot) {
+  async function tryAttachOnceOnInput(file, bestInput, baseline, composerRoot) {
     if (!bestInput) return null;
     try {
       const dt = new DataTransfer();
@@ -466,21 +537,21 @@ async function mainWorldAttachToFlow(payload) {
       else bestInput.files = dt.files;
       bestInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
-      const outcome = await waitUploadOutcome(beforeCount, composerRoot, 1000);
+      const outcome = await waitUploadOutcome(baseline, composerRoot, 2200);
       if (outcome.status === 'error_toast') {
         return {
           ok: false,
           uploadRejectedByFlow: true,
           fileName: file.name,
-          error: 'O Google Flow recusou o arquivo ("Image upload failed"). Tente outra foto ou mude o modo no Flow.',
+          error: `Google Flow recusou "${file.name}": ${outcome.errorText}`,
         };
       }
-      if (outcome.status === 'increased') {
+      if (outcome.status === 'increased' || outcome.status === 'loading_started') {
         rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
         return {
           ok: true,
           attached: true,
-          previewDetected: true,
+          previewDetected: outcome.status === 'increased',
           method: 'main_file_input',
           fileName: file.name,
           message: 'Imagem enviada 1 única vez no chat do Google Flow.',
@@ -497,14 +568,29 @@ async function mainWorldAttachToFlow(payload) {
     return null;
   }
 
-  async function tryDropSingleTarget(file, targetEl, editableToFocus, beforeCount, composerRoot) {
-    if (!targetEl) return null;
+  async function tryDropSingleTarget(file, targetEl, editableToFocus, baseline, composerRoot, bubbleWatchEl = null) {
+    if (!targetEl) return { result: null, bubbledToWatch: false };
+    let bubbledToWatch = false;
+    const onWatchDrop = () => {
+      bubbledToWatch = true;
+    };
+    if (bubbleWatchEl && bubbleWatchEl !== targetEl && typeof bubbleWatchEl.addEventListener === 'function') {
+      bubbleWatchEl.addEventListener('drop', onWatchDrop, { once: true });
+    }
     try {
+      try {
+        if (typeof window.focus === 'function') window.focus();
+      } catch {
+        /* ignore */
+      }
       if (editableToFocus) {
         clickSafe(editableToFocus);
         if (typeof editableToFocus.focus === 'function') editableToFocus.focus();
         await new Promise((r) => setTimeout(r, 30));
       }
+      const box = targetEl.getBoundingClientRect?.() || { left: 200, top: 500, width: 400, height: 80 };
+      const clientX = Math.round(box.left + Math.max(8, (box.width || 40) / 2));
+      const clientY = Math.round(box.top + Math.max(8, (box.height || 40) / 2));
       const dtDrop = new DataTransfer();
       dtDrop.items.add(file);
       try {
@@ -519,34 +605,47 @@ async function mainWorldAttachToFlow(payload) {
             bubbles: true,
             cancelable: true,
             composed: true,
+            clientX,
+            clientY,
             dataTransfer: dtDrop,
           })
         );
+        if (evType !== 'drop') await new Promise((r) => setTimeout(r, 16));
       }
-      const outcome = await waitUploadOutcome(beforeCount, composerRoot, 1000);
+      const outcome = await waitUploadOutcome(baseline, composerRoot, bubbledToWatch ? 3200 : 1200);
       if (outcome.status === 'error_toast') {
         return {
-          ok: false,
-          uploadRejectedByFlow: true,
-          fileName: file.name,
-          error: 'O Google Flow mostrou "Image upload failed" ao soltar a imagem.',
+          bubbledToWatch,
+          result: {
+            ok: false,
+            uploadRejectedByFlow: true,
+            fileName: file.name,
+            error: `Google Flow recusou "${file.name}": ${outcome.errorText}`,
+          },
         };
       }
-      if (outcome.status === 'increased') {
+      if (outcome.status === 'increased' || outcome.status === 'loading_started') {
         rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
         return {
-          ok: true,
-          attached: true,
-          previewDetected: true,
-          method: 'main_drop',
-          fileName: file.name,
-          message: 'Imagem entregue 1 única vez no chat do Google Flow.',
+          bubbledToWatch,
+          result: {
+            ok: true,
+            attached: true,
+            previewDetected: outcome.status === 'increased',
+            method: 'main_drop',
+            fileName: file.name,
+            message: 'Imagem entregue 1 única vez no Google Flow.',
+          },
         };
       }
     } catch {
       /* segue */
+    } finally {
+      if (bubbleWatchEl && bubbleWatchEl !== targetEl && typeof bubbleWatchEl.removeEventListener === 'function') {
+        bubbleWatchEl.removeEventListener('drop', onWatchDrop);
+      }
     }
-    return null;
+    return { result: null, bubbledToWatch };
   }
 
   rootEl?.setAttribute?.('data-orbiex-attach-inflight', String(nowTs));
@@ -562,30 +661,46 @@ async function mainWorldAttachToFlow(payload) {
 
     const ctx0 = findChatContext();
     const { editable, composerRoot, outerComposer, bestInput, hiddenPortalInput } = ctx0;
-    const beforeCount = countSignals(composerRoot);
+    const baseSig = countSignals(composerRoot);
+    const baseErr = collectErrorSignals();
+    const baseline = {
+      ...baseSig,
+      errorCount: baseErr.count,
+      errorMessages: new Set(baseErr.messages),
+    };
 
     // 1. Tenta input[type="file"] nativo no compositor (até depth <= 6)
-    const rInput = await tryAttachOnceOnInput(file, bestInput, beforeCount, composerRoot);
+    const rInput = await tryAttachOnceOnInput(file, bestInput, baseline, composerRoot);
     if (rInput) return rInput;
 
-    // 2. Drop no container externo do chat (acima de contenteditable/Slate para nunca ser engolido por stopPropagation)
-    const rOuterDrop = await tryDropSingleTarget(
-      file,
-      outerComposer || editable || document.querySelector('main') || document.body,
-      editable,
-      beforeCount,
-      composerRoot
-    );
-    if (rOuterDrop) return rOuterDrop;
-
-    // 3. Se o listener estiver só no editable e outerComposer != editable, tenta Drop direto nele 1 vez
-    if (editable && outerComposer && outerComposer !== editable) {
-      const rEdDrop = await tryDropSingleTarget(file, editable, editable, beforeCount, composerRoot);
-      if (rEdDrop) return rEdDrop;
+    // 2. Drop estritamente 1x no campo editável; só resgata em outerComposer se o editor engolir a propagação!
+    let dropAlreadyBubbled = false;
+    if (editable) {
+      const watchTarget = outerComposer && outerComposer !== editable ? outerComposer : null;
+      const edRes = await tryDropSingleTarget(file, editable, editable, baseline, composerRoot, watchTarget);
+      if (edRes.result) return edRes.result;
+      dropAlreadyBubbled = Boolean(edRes.bubbledToWatch);
     }
 
-    // 4. Paste direto no campo de chat focado
-    if (editable) {
+    if (!dropAlreadyBubbled && outerComposer && outerComposer !== editable) {
+      const outerRes = await tryDropSingleTarget(file, outerComposer, editable, baseline, composerRoot, null);
+      if (outerRes.result) return outerRes.result;
+    }
+
+    if (!editable && !outerComposer) {
+      const fallbackRes = await tryDropSingleTarget(
+        file,
+        document.querySelector('main') || document.body,
+        null,
+        baseline,
+        composerRoot,
+        null
+      );
+      if (fallbackRes.result) return fallbackRes.result;
+    }
+
+    // 3. Paste direto no campo de chat focado (só roda se nenhum drop atingiu outerComposer)
+    if (editable && !dropAlreadyBubbled) {
       try {
         clickSafe(editable);
         if (typeof editable.focus === 'function') editable.focus();
@@ -600,21 +715,21 @@ async function mainWorldAttachToFlow(payload) {
             clipboardData: dtPaste,
           })
         );
-        const outcome = await waitUploadOutcome(beforeCount, composerRoot, 950);
+        const outcome = await waitUploadOutcome(baseline, composerRoot, 1400);
         if (outcome.status === 'error_toast') {
           return {
             ok: false,
             uploadRejectedByFlow: true,
             fileName: file.name,
-            error: 'O Google Flow mostrou "Image upload failed" ao colar a imagem.',
+            error: `Google Flow recusou "${file.name}": ${outcome.errorText}`,
           };
         }
-        if (outcome.status === 'increased') {
+        if (outcome.status === 'increased' || outcome.status === 'loading_started') {
           rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
           return {
             ok: true,
             attached: true,
-            previewDetected: true,
+            previewDetected: outcome.status === 'increased',
             method: 'main_paste',
             fileName: file.name,
             message: 'Imagem colada 1 única vez no chat do Google Flow.',
@@ -625,7 +740,7 @@ async function mainWorldAttachToFlow(payload) {
       }
     }
 
-    // 5. Se o Flow estiver no modo "Texto para vídeo" sem slot de imagem montado, alterna para "Frames"/"Ingredientes" ou solta em slot de frame
+    // 4. Slot de frame ou troca para "Frames"/"Ingredientes"
     const frameSlot = ctx0.all.find((el) => {
       if (!isVis(el)) return false;
       const r = el.getBoundingClientRect();
@@ -636,8 +751,8 @@ async function mainWorldAttachToFlow(payload) {
       );
     });
     if (frameSlot) {
-      const rSlotDrop = await tryDropSingleTarget(file, frameSlot, null, beforeCount, composerRoot);
-      if (rSlotDrop) return rSlotDrop;
+      const rSlotDrop = await tryDropSingleTarget(file, frameSlot, null, baseline, composerRoot, null);
+      if (rSlotDrop.result) return rSlotDrop.result;
     }
 
     const modeSwitchBtn = ctx0.all.find((el) => {
@@ -658,22 +773,23 @@ async function mainWorldAttachToFlow(payload) {
       const ctx1 = findChatContext();
       const frameInput = ctx1.bestInput || ctx1.hiddenPortalInput;
       if (frameInput) {
-        const rFrameInput = await tryAttachOnceOnInput(file, frameInput, beforeCount, ctx1.composerRoot);
+        const rFrameInput = await tryAttachOnceOnInput(file, frameInput, baseline, ctx1.composerRoot);
         if (rFrameInput) return rFrameInput;
       }
       const rFrameDrop = await tryDropSingleTarget(
         file,
         ctx1.outerComposer || ctx1.editable,
         ctx1.editable,
-        beforeCount,
-        ctx1.composerRoot
+        baseline,
+        ctx1.composerRoot,
+        null
       );
-      if (rFrameDrop) return rFrameDrop;
+      if (rFrameDrop.result) return rFrameDrop.result;
     }
 
-    // 6. Último recurso: input[type="file"] portal oculto 0x0 no body/overlay
+    // 5. Último recurso: input[type="file"] portal oculto 0x0 no body/overlay
     if (hiddenPortalInput) {
-      const rPortal = await tryAttachOnceOnInput(file, hiddenPortalInput, beforeCount, composerRoot);
+      const rPortal = await tryAttachOnceOnInput(file, hiddenPortalInput, baseline, composerRoot);
       if (rPortal) return rPortal;
     }
 
@@ -1668,8 +1784,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const dataUrl = String(payload.dataUrl || '');
       const imageUrl = String(payload.imageUrl || '');
 
-      if (dataUrl.startsWith('data:') && dataUrl.includes('base64,')) {
-        const [hdr, b64] = dataUrl.split(';base64,');
+      const rawDataUrl =
+        dataUrl.startsWith('data:') && dataUrl.includes('base64,')
+          ? dataUrl
+          : imageUrl.startsWith('data:') && imageUrl.includes('base64,')
+          ? imageUrl
+          : '';
+
+      if (rawDataUrl) {
+        const [hdr, b64] = rawDataUrl.split(';base64,');
         mimeType = hdr.replace('data:', '') || mimeType;
         base64Data = b64 || '';
       } else if (/^https?:\/\//i.test(imageUrl)) {

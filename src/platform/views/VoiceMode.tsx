@@ -520,7 +520,10 @@ function buildSystemPrompt(userName: string | undefined, history: Turn[], curren
     .join('\n');
 
   return `Você é ORBIEX, assistente pessoal de voz da plataforma Orbiex (especialista em TikTok Shop com IA).
-VOZ E ESTILO: masculina, calma, elegante e objetiva em pt-BR${userName ? ` (chame ${userName} às vezes)` : ''}. Responda em 1 frase curta (3–10 palavras após ações). Sem markdown, listas, links ou emojis.
+VOZ E PERSONALIDADE (PADRÃO FIXO E IMUTÁVEL):
+- Voz Charon: masculina, grave, aveludada, calma, precisa, refinada e levemente formal${userName ? ` (chame ${userName} às vezes)` : ''}.
+- IDIOMA E SOTAQUE FIXOS: fale EXCLUSIVAMENTE em português do Brasil (pt-BR nativo, sotaque brasileiro neutro e constante) do início ao fim da conversa. NUNCA altere timbre, velocidade ou sotaque (jamais use sotaque de Portugal, espanhol ou americano, mesmo ao pronunciar "Flow", "POV", "Kling" ou "TikTok").
+- Responda em 1 frase curta e direta (3–10 palavras após ações). Sem markdown, listas, links ou emojis.
 
 EXECUÇÃO E PERMISSÕES (Orbiex Copilot v2.6.7 ativo):
 - Você PODE abrir sites, clicar, digitar, copiar, colar, abrir Finder/Downloads ("finder"), baixar imagens e enviar fotos locais no Flow via funções. Nunca diga que não tem acesso.
@@ -1058,8 +1061,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       return;
     }
 
-    // 3) sessão Live (tenta os modelos válidos em ordem, com compressão de janela para economia)
-    let models = ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'];
+    // 3) sessão Live (tenta primeiro a voz padrão gemini-3.8-live, depois fallbacks estáveis)
+    let models = ['gemini-3.8-live', 'gemini-2.5-flash-native-audio-latest', 'gemini-3.1-flash-live-preview'];
     const system = buildSystemPrompt(userName, historyRef.current, currentViewRef.current);
 
     let authErrorMsg = '';
@@ -1105,8 +1108,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const genConfig: Record<string, any> = {
               responseModalities: ['AUDIO'],
-              temperature: 0.75,
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } } },
+              temperature: 0.5,
+              speechConfig: {
+                ...(useAdvancedConfig ? { languageCode: 'pt-BR' } : {}),
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } },
+              },
             };
             if (useAdvancedConfig && model.includes('3.1')) {
               genConfig.thinkingConfig = { thinkingLevel: 'minimal' };

@@ -1,6 +1,6 @@
 const { guardAiRequest } = require('./_ai-guard.js');
 
-const LIVE_MODELS = ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'];
+const LIVE_MODELS = ['gemini-3.8-live', 'gemini-2.5-flash-native-audio-latest', 'gemini-3.1-flash-live-preview'];
 
 module.exports = async function handler(req, res) {
   const guard = await guardAiRequest(req, res, { kind: 'voice', allowUserKeyWithoutQuota: false });

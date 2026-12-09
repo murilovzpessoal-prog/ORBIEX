@@ -23,7 +23,8 @@ function pcmToWav(pcm, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) 
 }
 
 const VOICE_DIRECTION =
-  'Speak cleanly and calmly in warm, confident Brazilian Portuguese: ';
+  'Leia em português do Brasil com voz masculina grave, calma, elegante e muito confiante, ' +
+  'mantendo exatamente o mesmo sotaque brasileiro neutro e dicção impecável do início ao fim. Texto: ';
 
 module.exports = async function handler(req, res) {
   const guard = await guardAiRequest(req, res, { kind: 'tts' });

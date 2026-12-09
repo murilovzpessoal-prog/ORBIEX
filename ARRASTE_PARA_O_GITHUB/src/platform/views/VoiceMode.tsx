@@ -47,7 +47,9 @@ import {
   listProductsOrPromptsForVoice,
   runStartVideoWorkflow,
   runVideoPromptsInFlow,
-  shouldInterceptStartVideoAsOpenOnly,
+  shouldAllowAutopilotStartVideo,
+  shouldBlockUnrequestedLocalAttach,
+  shouldBlockUnrequestedNewProjectClick,
 } from '../voiceVideoWorkflow';
 import {
   computePcm16Rms,
@@ -109,14 +111,19 @@ const VOICE_TOOLS = [
       {
         name: 'start_video_workflow',
         description:
-          'COMANDO AUTOPILOTO EXCLUSIVO PARA "GERAR VÍDEO": chame SOMENTE quando o usuário falar explicitamente "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo", "quero gerar um vídeo" ou pedir explicitamente para pegar um produto e enviar para o Google Flow. PROIBIDO chamar esta função quando o usuário pedir apenas para ABRIR, IR ou VOLTAR para o Google Flow ("abre o Google Flow", "vai no Flow", "entra no Flow", "volta pro Flow") — nesses casos use EXATAMENTE open_destination(target="flow") ou return_to_open_tab(target="flow") e aguarde a próxima ordem!',
+          'GATILHO AUTOPILOTO EXCLUSIVO PARA A FRASE "GERAR VÍDEO": chame SOMENTE quando o usuário falar explicitamente a frase gatilho "gerar vídeo" ("Orbiex, gerar vídeo", "gera um vídeo", "quero gerar um vídeo"). Pega o primeiro/principal produto da aba Produtos, abre o Flow, clica em Novo projeto e envia a foto do produto automaticamente. PROIBIDO chamar esta função quando o usuário disser apenas "abre o Google Flow", "abre o Flow", "clica em novo projeto" ou der comandos manuais passo a passo!',
         parameters: {
           type: 'OBJECT',
           properties: {
+            confirmTriggerPhrase: {
+              type: 'STRING',
+              description:
+                'Frase exata dita pelo usuário contendo "gerar vídeo" (obrigatório para liberar o autopilot).',
+            },
             productPreference: {
               type: 'STRING',
               description:
-                'Opcional: "auto" (mais recente/campeão), "melhor" (maior score) ou o nome do produto caso o usuário tenha especificado.',
+                'Opcional: "auto" (1º/mais recente), "melhor" (maior score) ou o nome do produto caso o usuário tenha especificado.',
             },
             formatHint: {
               type: 'STRING',
@@ -127,6 +134,7 @@ const VOICE_TOOLS = [
               description: 'Números ou nomes de prompt citados na mesma frase, se houver (ex.: "1", "1 e 2").',
             },
           },
+          required: ['confirmTriggerPhrase'],
         },
       },
       {
@@ -681,17 +689,17 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
   - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.4 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Upload Direto no Chat do Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens no chat e clicar ou digitar dentro das interfaces.
   - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções! Se pedirem "abre o meu Finder" ou "abre meus downloads", chame open_destination(target="finder") direto sem enrolar!
-  - REGRA CRÍTICA — SEPARAÇÃO ESTRITA ENTRE "ABRIR GOOGLE FLOW" E "GERAR VÍDEO":
-    * Quando o usuário pedir APENAS para abrir ou ir no Google Flow (ex.: "abre o Google Flow", "vai no Flow", "entra no Flow", "abre o Flow e espera"), é EXPRESSAMENTE PROIBIDO pegar produto do catálogo, anexar imagem ou chamar start_video_workflow! Apenas chame open_destination(target="flow") (ou return_to_open_tab(target="flow")) e aguarde a ordem do usuário!
-    * Quando o usuário pedir "cria novo projeto" / "novo projeto" no Flow, chame APENAS click_element_on_page(target="Novo projeto", surface="site_aberto") uma vez e aguarde o próximo comando!
-    * Somente acione o fluxo de produto no Flow quando o usuário disser explicitamente "gerar vídeo" / "Orbiex, gerar vídeo" / "gera um vídeo" (ou pedir explicitamente para enviar um produto pro Flow)!
+  - MODO MANUAL PASSO A PASSO POR PADRÃO (REGRA ABSOLUTA — ZERO INICIATIVA AUTOMÁTICA):
+    * Quando o usuário pedir para abrir ou ir no Google Flow ("abre o Google Flow", "abre o Flow", "vai no Flow"): chame ÚNICA E EXCLUSIVAMENTE open_destination(target="flow") (ou return_to_open_tab(target="flow")) e PARE! É EXPRESSAMENTE PROIBIDO clicar em "Novo projeto", pegar produto ou anexar foto sem ele mandar!
+    * Quando o usuário pedir depois "clica em novo projeto" / "cria novo projeto": chame ÚNICA E EXCLUSIVAMENTE click_element_on_page(target="Novo projeto", surface="site_aberto") uma vez e PARE para aguardar o próximo comando!
+    * Enquanto o usuário NÃO falar explicitamente a frase gatilho "gerar vídeo", tudo funciona 100% manual: execute SOMENTE a única ação que ele pediu e aguarde a próxima ordem!
   - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW (DISPARO ÚNICO — 1 IMAGEM SÓ!):
     - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "joga a última imagem que você baixou", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", chame attach_local_image_to_flow EXATAMENTE UMA VEZ!
     - Assim que attach_local_image_to_flow responder que anexou/enviou, É PROIBIDO chamar attach_local_image_to_flow novamente para a mesma ordem — apenas confirme em 1 frase curta que a imagem foi colocada uma vez no Flow e aguarde o próximo comando do usuário!
     - Se a função informar que abriu o botão de permissão única na tela (1ª vez), avise em 1 frase curta para ele tocar no botão para autorizar sua pasta ou selecionar da galeria — assim que ele aceitar uma vez, ela já é enviada ao Flow!
     - Se estiver no celular (sem extensão no Chrome mobile), informe de forma honesta e prática que a foto foi separada e copiada no cartão na tela para ele colar ou compartilhar direto no Google Flow.
-  - COMANDO AUTOPILOTO "GERAR VÍDEO" (SO QUANDO DISSER "GERAR VÍDEO"):
-    1) SOMENTE quando o usuário disser explicitamente "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo" ou "quero gerar um vídeo", NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
+  - COMANDO GATILHO AUTOPILOTO "GERAR VÍDEO" (ÚNICA EXCEÇÃO AUTOMÁTICA):
+    1) SOMENTE quando o usuário falar explicitamente a frase gatilho "gerar vídeo" ("Orbiex, gerar vídeo", "gera um vídeo", "quero gerar um vídeo"), chame start_video_workflow(confirmTriggerPhrase="...")! Aí sim ele pega automaticamente o 1º produto da aba de Produtos, abre o Flow, clica em Novo projeto e entrega a foto do produto!
     2) O start_video_workflow já pega o produto mais recente ou melhor ranqueado (ou o que ele citar), abre/foca o Google Flow sem duplicar aba, abre projeto se estiver na tela inicial e entrega a imagem do produto direto lá dentro!
     3) Assim que start_video_workflow responder, confirme em 1 frase curta qual produto foi carregado no Google Flow com a imagem e pergunte de forma rápida qual FORMATO (ex.: POV, Animações, Trocas, Cabide...) e qual(is) PROMPT(S) da Biblioteca ele quer usar (avisando que ele pode trocar de produto se preferir).
     4) Quando o usuário responder o formato e o(s) prompt(s) (ex.: "formato POV, usa o prompt 1", "manda 1 e 2 com a imagem"), chame IMEDIATAMENTE run_video_prompts_in_flow (com sendNow=true e attachImage=true por padrão)! Ele busca o prompt real na Biblioteca, mantém/anexa a imagem do produto, cola no Flow e já manda gerar em sequência automaticamente!
@@ -703,7 +711,7 @@ COMO CONVERSAR (MUITO IMPORTANTE):
   - Quando pedirem para rolar a tela, escanear o que está visível ou voltar para a Orbiex, chame scroll_or_control_page.
   - Quando pedirem para copiar algo da tela ou clicar num botão "Copiar Prompt" / "Copiar" ("clica em copiar prompt", "copia a segunda headline", "copia o script"), chame copy_from_page (ou click_element_on_page): o sistema clica e GUARDA automaticamente 100% do comando na memória interna!
   - Quando pedirem para COLAR o prompt/texto copiado ("vai no chat no canto inferior direito e cola o prompt", "cola lá no Flow"), chame IMEDIATAMENTE paste_copied_content passando fieldHint (ex.: "chat") e spatialHint (ex.: "canto inferior direito")! NUNCA invente ou resuma o prompt — o paste_copied_content cola o comando completo guardado!
-  - COMANDOS COMPOSTOS DE PRODUÇÃO DE VÍDEO: Se o usuário falar tudo de uma vez (ex.: "Abre o Google Flow, clica em novo projeto, vai no chat no canto inferior direito e cola o prompt"), execute todas as funções na ordem exata (open_destination -> click_element_on_page -> paste_copied_content). Se pedir para baixar/abrir as duas imagens (produto + influenciadora), chame download_workflow_images!
+  - Somente execute múltiplos passos na sequência quando o usuário explicitly pedir mais de uma página ou instrução na mesma frase (ex.: "abre o Flow e abre o TikTok"). Nunca clique em "Novo projeto", nunca baixe imagens nem acione comandos automáticos se o usuário pediu só para abrir um site! Se pedir imagens (produto + influenciadora), chame download_workflow_images!
   - IDIOMA DE FALA NOS PROMPTS DE VÍDEO (ANTI-INGLÊS NO GOOGLE FLOW): Se o usuário pedir para você criar ou digitar um prompt de fala do zero (usando type_text_on_page no Google Flow ou no Gerador de Prompts), inclua SEMPRE a especificação explícita de que a fala é 100% em Português do Brasil (pt-BR) nativo, proibido falar em inglês (NO English speech). Quando usar paste_copied_content, cole fielmente o prompt já guardado na memória!
 
 NAVEGAÇÃO DENTRO DA PRÓPRIA ORBIEX (MUITO IMPORTANTE):
@@ -841,6 +849,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const agentTextRef = useRef('');
   const lastUserVoiceRef = useRef(0);
   const lastLocalAttachRef = useRef<{ sig: string; at: number } | null>(null);
+  const lastOpenedFlowAtRef = useRef(0);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onTurnRef = useRef(onTurn);
@@ -1006,6 +1015,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
     lastLocalAttachRef.current = null;
+    lastOpenedFlowAtRef.current = 0;
   }, []);
 
   /* ───── encerrar sessão ───── */
@@ -1049,6 +1059,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
     lastLocalAttachRef.current = null;
+    lastOpenedFlowAtRef.current = 0;
     speechGateRef.current.reset();
     setWaitingSilence(false);
     go('connecting');
@@ -1284,21 +1295,30 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             const functionResponses: Array<{ id: string; name: string; response: { result: unknown } }> = [];
             let prevExternalClick = false;
             let attachCalledThisBatch = false;
+            const waitTranscriptionIfEmpty = async () => {
+              let now = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
+              if (!now) {
+                await new Promise((r) => window.setTimeout(r, 240));
+                now = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
+              }
+              return now;
+            };
 
-            // Executa EM SEQUÊNCIA (ex.: abrir Flow → clicar Novo projeto → ir no chat inferior direito → colar prompt!)
+            // Executa APENAS o(s) comando(s) realmente pedido(s) pelo usuário nesta fala!
             for (const call of msg.toolCall.functionCalls as any[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
               const fnName = String(call?.name || '');
               const args = call?.args || {};
               const reply = (result: unknown) => functionResponses.push({ id: call.id, name: fnName, response: { result } });
 
               try {
-                // 0A. Comando Autopilot "Gerar Vídeo" (pega produto recente/melhor + abre Flow + entrega imagem)
+                // 0A. Comando Autopilot "Gerar Vídeo" (pega 1º produto + abre Flow + Novo projeto + imagem)
                 if (fnName === 'start_video_workflow') {
                   prevExternalClick = false;
-                  const spokenNow = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
+                  const spokenNow = await waitTranscriptionIfEmpty();
+                  const confirmPhrase = args.confirmTriggerPhrase ? String(args.confirmTriggerPhrase) : '';
                   const extOk = await hasExtension();
 
-                  if (shouldInterceptStartVideoAsOpenOnly(spokenNow)) {
+                  if (!shouldAllowAutopilotStartVideo(spokenNow, confirmPhrase)) {
                     const flowUrl = 'https://flow.google.com/';
                     setActionBanner({ label: 'Acessando Google Flow...', url: flowUrl, openedAuto: true });
                     window.setTimeout(() => setActionBanner(null), 2600);
@@ -1312,7 +1332,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       if (openRes.ok) {
                         lastSurfaceRef.current = 'external';
                         saveLastExternal({ url: openRes.url || flowUrl, label: 'Google Flow' });
-                        reply('Google Flow aberto! Aguardando sua próxima ordem.');
+                        reply(
+                          '[MODO MANUAL — SEM "GERAR VÍDEO"] Apenas abri o Google Flow sem clicar em Novo projeto nem puxar produto. Confirme que abriu e aguarde a próxima ordem.'
+                        );
                       } else {
                         if ((openRes as { needsUpdateToReturn?: boolean }).needsUpdateToReturn) {
                           openCopilotInstallModal();
@@ -1323,7 +1345,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       window.open(flowUrl, 'orbiex_ext_google_flow');
                       lastSurfaceRef.current = 'external';
                       saveLastExternal({ url: flowUrl, label: 'Google Flow' });
-                      reply('Google Flow aberto! O que você deseja fazer agora?');
+                      reply(
+                        '[MODO MANUAL — SEM "GERAR VÍDEO"] Google Flow aberto. Confirme que abriu e aguarde o próximo comando.'
+                      );
                     }
                     continue;
                   }
@@ -1375,6 +1399,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 // 0C. Pegar foto baixada no computador / galeria do celular e enviar ao Flow (STRICT 1x!)
                 if (fnName === 'attach_local_image_to_flow') {
                   prevExternalClick = false;
+                  const spokenForAttach = await waitTranscriptionIfEmpty();
+                  if (shouldBlockUnrequestedLocalAttach(spokenForAttach)) {
+                    reply(
+                      '[BLOQUEADO] O usuário não pediu para enviar imagem ou produto agora. Apenas aguarde a próxima ordem.'
+                    );
+                    continue;
+                  }
                   const attachSig = `${args.query ? String(args.query).trim().toLowerCase() : ''}|${
                     args.index ? Number(args.index) : 1
                   }|${args.promptText ? String(args.promptText).trim() : ''}`;
@@ -1468,6 +1499,16 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   const btnName = String(args.buttonText || '').trim();
                   const spatialHint = String(args.spatialHint || '').trim();
                   const userInstruction = String(args.userInstruction || '').trim();
+                  if (/\b(novo\s*projeto|new\s*project|criar\s*projeto|create\s*project)\b/i.test(btnName)) {
+                    const spokenClick = await waitTranscriptionIfEmpty();
+                    const openedFlowJustNow = Date.now() - lastOpenedFlowAtRef.current < 4500;
+                    if (shouldBlockUnrequestedNewProjectClick(spokenClick, openedFlowJustNow)) {
+                      reply(
+                        '[BLOQUEADO] O usuário NÃO pediu "Novo projeto" nem "Gerar vídeo" nesta fala — apenas aguarde a ordem dele.'
+                      );
+                      continue;
+                    }
+                  }
                   setActionBanner({ label: `Localizando "${btnName}"${spatialHint ? ` (${spatialHint})` : ''}...`, openedAuto: true });
 
                   if (resolveSurface(args.surface) === 'orbiex') {
@@ -1923,6 +1964,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     window.setTimeout(() => setActionBanner(null), 3000);
                     if (extOpen.ok) {
                       lastSurfaceRef.current = 'external';
+                      if (/flow/i.test(dest.label)) lastOpenedFlowAtRef.current = Date.now();
                       saveLastExternal({ url: extOpen.url || dest.url, label: dest.label });
                       reply(
                         extOpen.reused

@@ -401,24 +401,64 @@ export function preparePromptForFlow(card: AdminPromptCard, _product?: WinningPr
   return `${base}\n\n[LANGUAGE RULE: If any spoken voice or dialogue appears, speak strictly in natural Brazilian Portuguese (pt-BR). NO English speech.]`;
 }
 
+function hasExplicitVideoAutopilotTrigger(text?: string): boolean {
+  const n = normalizeWorkflowText(text || '');
+  if (!n) return false;
+  return (
+    /\b(gerar|gera|gerando|fazer|faz|fazendo|cria|criar|produzir|iniciar)\b.*\b(video|videos|criativo|anuncio)\b/.test(n) ||
+    /\b(video|videos)\b.*\b(produto|produtos|flow|tiktok)\b/.test(n) ||
+    /\b(pega|pegar|joga|jogar|manda|mandar|coloca|colocar|poe|por|envia|enviar|anexa|anexar|bota|botar)\b.*\b(produto|produtos|melhor produto|mais recente|primeiro produto|catalogo)\b/.test(n)
+  );
+}
+
+/**
+ * Proteção estrita: só libera o comando automático completo (pegar 1º produto + abrir Flow + Novo projeto + imagem)
+ * quando existir de fato o gatilho "gerar vídeo" (nunca em "abre o Google Flow", "clica em novo projeto" ou fala vazia).
+ */
+export function shouldAllowAutopilotStartVideo(utteranceText?: string, confirmTriggerPhrase?: string): boolean {
+  const spoken = normalizeWorkflowText(utteranceText || '');
+  if (spoken) {
+    return hasExplicitVideoAutopilotTrigger(spoken);
+  }
+  const argPhrase = normalizeWorkflowText(confirmTriggerPhrase || '');
+  return hasExplicitVideoAutopilotTrigger(argPhrase);
+}
+
 /**
  * Proteção estrita: se o usuário pediu apenas para ABRIR/VOLTAR ao Google Flow (sem pedir
  * "gerar vídeo" nem pedir produto), NUNCA deve catar produto nem iniciar fluxo automático.
  */
-export function shouldInterceptStartVideoAsOpenOnly(utteranceText?: string): boolean {
+export function shouldInterceptStartVideoAsOpenOnly(utteranceText?: string, confirmTriggerPhrase?: string): boolean {
   const n = normalizeWorkflowText(utteranceText || '');
-  if (!n) return false;
+  if (!n) {
+    return !hasExplicitVideoAutopilotTrigger(confirmTriggerPhrase);
+  }
 
-  const hasExplicitVideoIntent =
-    /\b(gerar|gera|gerando|fazer|faz|fazendo|cria|criar|produzir|iniciar)\b.*\b(video|videos|criativo|anuncio)\b/.test(n) ||
-    /\b(video|videos)\b.*\b(produto|produtos|flow|tiktok)\b/.test(n) ||
-    /\b(pega|pegar|joga|jogar|manda|mandar|coloca|colocar|poe|por|envia|enviar|anexa|anexar|bota|botar)\b.*\b(produto|produtos|melhor produto|mais recente|catalogo)\b/.test(n);
-
-  if (hasExplicitVideoIntent) return false;
+  if (hasExplicitVideoAutopilotTrigger(n)) return false;
 
   const wantsOpenOrFocusFlow =
     /\b(abre|abrir|abra|vai|va|ir|entra|entrar|volta|voltar|retorna|retornar)\b.*\bflow\b|^(google\s*)?flow$/.test(n);
-  return wantsOpenOrFocusFlow;
+  return wantsOpenOrFocusFlow || !hasExplicitVideoAutopilotTrigger(confirmTriggerPhrase);
+}
+
+/**
+ * Impede que o modelo clique em "Novo projeto" sozinho quando o usuário só pediu para abrir o Flow.
+ */
+export function shouldBlockUnrequestedNewProjectClick(utteranceText?: string, openedFlowRecently = false): boolean {
+  const n = normalizeWorkflowText(utteranceText || '');
+  if (!n) return openedFlowRecently;
+  if (hasExplicitVideoAutopilotTrigger(n)) return false;
+  return !/\b(novo projeto|criar projeto|cria projeto|new project|create project|projeto)\b/.test(n);
+}
+
+/**
+ * Impede anexar foto local sozinho quando o usuário não mencionou foto/imagem/galeria/download/produto.
+ */
+export function shouldBlockUnrequestedLocalAttach(utteranceText?: string): boolean {
+  const n = normalizeWorkflowText(utteranceText || '');
+  if (!n) return false;
+  if (hasExplicitVideoAutopilotTrigger(n)) return false;
+  return !/\b(imagem|imagens|foto|fotos|galeria|print|baixad\w*|download\w*|arquivo|produto|anex\w*|jog\w*|coloc\w*|envi\w*|manda\w*|sobe|subir)\b/.test(n);
 }
 
 async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; needsUpdate?: boolean; url?: string }> {

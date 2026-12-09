@@ -12,8 +12,50 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.1';
+const EXT_VERSION = '2.6.2';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
+let attachInFlightPromise = null;
+let lastBgAttachKey = '';
+let lastBgAttachAt = 0;
+
+async function sendSingleAttachToTab(tab, attachPayload) {
+  const sig = `${tab.id}|${attachPayload.fileName || ''}|${String(attachPayload.base64Data || '').length}|${String(attachPayload.base64Data || '').slice(0, 24)}`;
+  const now = Date.now();
+  if (attachInFlightPromise) {
+    return attachInFlightPromise;
+  }
+  if (!attachPayload.allowDuplicate && lastBgAttachKey === sig && now - lastBgAttachAt < 4500) {
+    return {
+      ok: true,
+      attached: true,
+      deduped: true,
+      url: tab.url,
+      fileName: attachPayload.fileName,
+      version: EXT_VERSION,
+      message: `Imagem "${attachPayload.fileName}" já foi enviada 1 única vez ao Google Flow.`,
+    };
+  }
+
+  attachInFlightPromise = (async () => {
+    const res = await sendToTabWithAutoInject(tab.id, {
+      type: 'ORBIEX_ATTACH_IMAGE',
+      payload: attachPayload,
+    });
+    if (res?.ok) {
+      lastBgAttachKey = sig;
+      lastBgAttachAt = Date.now();
+    }
+    return res
+      ? { ...res, url: tab.url, fileName: res.fileName || attachPayload.fileName, version: EXT_VERSION }
+      : { ok: false, version: EXT_VERSION, error: 'Sem resposta da aba ao anexar imagem.' };
+  })();
+
+  try {
+    return await attachInFlightPromise;
+  } finally {
+    attachInFlightPromise = null;
+  }
+}
 
 function isOrbiexUrl(url = '') {
   return /https?:\/\/([a-z0-9-]+\.)?orbiex\.io/i.test(url) || /http:\/\/localhost:/i.test(url);
@@ -900,18 +942,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: false, version: EXT_VERSION, error: 'URL ou dados da imagem inválidos.' };
       }
 
-      const attachRes = await sendToTabWithAutoInject(tab.id, {
-        type: 'ORBIEX_ATTACH_IMAGE',
-        payload: {
-          base64Data,
-          mimeType,
-          fileName: payload.fileName || 'orbiex-produto.jpg',
-          promptFieldHint: payload.promptFieldHint || 'prompt',
-        },
+      return sendSingleAttachToTab(tab, {
+        base64Data,
+        mimeType,
+        fileName: payload.fileName || 'orbiex-produto.jpg',
+        promptFieldHint: payload.promptFieldHint || 'prompt',
+        allowDuplicate: Boolean(payload.allowDuplicate),
       });
-      return attachRes
-        ? { ...attachRes, url: tab.url, version: EXT_VERSION }
-        : { ok: false, version: EXT_VERSION, error: 'Sem resposta ao anexar imagem.' };
     }
 
     if (type === 'LIST_RECENT_DOWNLOADS') {
@@ -987,24 +1024,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: false, version: EXT_VERSION, error: 'Não foi possível abrir nem localizar o Google Flow.' };
       }
 
-      const attachRes = await sendToTabWithAutoInject(tab.id, {
-        type: 'ORBIEX_ATTACH_IMAGE',
-        payload: {
-          base64Data: readRes.base64Data,
-          mimeType: readRes.mimeType,
-          fileName: readRes.fileName,
-          promptFieldHint: 'prompt',
-        },
+      const singleRes = await sendSingleAttachToTab(tab, {
+        base64Data: readRes.base64Data,
+        mimeType: readRes.mimeType,
+        fileName: readRes.fileName,
+        promptFieldHint: 'prompt',
+        allowDuplicate: Boolean(payload.allowDuplicate),
       });
-      return attachRes
-        ? {
-            ...attachRes,
-            url: tab.url,
-            fileName: readRes.fileName,
-            source: readRes.source,
-            version: EXT_VERSION,
-          }
-        : { ok: false, version: EXT_VERSION, error: 'Sem resposta da aba ao anexar imagem baixada.' };
+      return singleRes?.ok ? { ...singleRes, source: readRes.source } : singleRes;
     }
 
     if (type === 'EXECUTE_GROUNDED') {

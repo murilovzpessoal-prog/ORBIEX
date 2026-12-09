@@ -164,7 +164,7 @@ const VOICE_TOOLS = [
       {
         name: 'attach_local_image_to_flow',
         description:
-          'Pega a última foto/imagem baixada no notebook ou da galeria do celular/pasta autorizada (ou uma foto específica pelo nome/ordem, ex: "segunda foto", "print do vestido") e envia/joga direto dentro do Google Flow. Se precisar de permissão na 1ª vez, abre o botão de autorização rápida na tela.',
+          'Pega a última foto/imagem baixada no notebook ou da galeria do celular/pasta autorizada (ou uma foto específica pelo nome/ordem, ex: "segunda foto", "print do vestido") e envia/joga UMA ÚNICA VEZ dentro do Google Flow. Se precisar de permissão na 1ª vez, abre o botão de autorização rápida na tela. IMPORTANTE: após chamar 1 vez e receber confirmação, PARE e aguarde o próximo comando do usuário — NUNCA chame esta função repetidamente!',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -679,13 +679,15 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.1 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow) para você pegar fotos baixadas, abrir o Finder/Downloads, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens e clicar ou digitar dentro das interfaces.
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.2 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Anexo Único Direto no Google Flow) para você pegar fotos baixadas, abrir o Finder/Downloads, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens e clicar ou digitar dentro das interfaces.
   - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções! Se pedirem "abre o meu Finder" ou "abre meus downloads", chame open_destination(target="finder") direto sem enrolar!
   - REGRA CRÍTICA — SEPARAÇÃO ESTRITA ENTRE "ABRIR GOOGLE FLOW" E "GERAR VÍDEO":
     * Quando o usuário pedir APENAS para abrir ou ir no Google Flow (ex.: "abre o Google Flow", "vai no Flow", "entra no Flow", "abre o Flow e espera"), é EXPRESSAMENTE PROIBIDO pegar produto do catálogo, anexar imagem ou chamar start_video_workflow! Apenas chame open_destination(target="flow") (ou return_to_open_tab(target="flow")) e aguarde a ordem do usuário!
+    * Quando o usuário pedir "cria novo projeto" / "novo projeto" no Flow, chame APENAS click_element_on_page(target="Novo projeto", surface="site_aberto") uma vez e aguarde o próximo comando!
     * Somente acione o fluxo de produto no Flow quando o usuário disser explicitamente "gerar vídeo" / "Orbiex, gerar vídeo" / "gera um vídeo" (ou pedir explicitamente para enviar um produto pro Flow)!
-  - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW:
-    - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", "pega a penúltima foto baixada", chame IMEDIATAMENTE attach_local_image_to_flow!
+  - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW (DISPARO ÚNICO — 1 IMAGEM SÓ!):
+    - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "joga a última imagem que você baixou", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", chame attach_local_image_to_flow EXATAMENTE UMA VEZ!
+    - Assim que attach_local_image_to_flow responder que anexou/enviou, É PROIBIDO chamar attach_local_image_to_flow novamente para a mesma ordem — apenas confirme em 1 frase curta que a imagem foi colocada uma vez no Flow e aguarde o próximo comando do usuário!
     - Se a função informar que abriu o botão de permissão única na tela (1ª vez), avise em 1 frase curta para ele tocar no botão para autorizar sua pasta ou selecionar da galeria — assim que ele aceitar uma vez, ela já é enviada ao Flow!
     - Se estiver no celular (sem extensão no Chrome mobile), informe de forma honesta e prática que a foto foi separada e copiada no cartão na tela para ele colar ou compartilhar direto no Google Flow.
   - COMANDO AUTOPILOTO "GERAR VÍDEO" (SO QUANDO DISSER "GERAR VÍDEO"):
@@ -838,6 +840,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const lastHeardUtteranceRef = useRef('');
   const agentTextRef = useRef('');
   const lastUserVoiceRef = useRef(0);
+  const lastLocalAttachRef = useRef<{ sig: string; at: number } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onTurnRef = useRef(onTurn);
@@ -1002,6 +1005,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     userTextRef.current = '';
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
+    lastLocalAttachRef.current = null;
   }, []);
 
   /* ───── encerrar sessão ───── */
@@ -1044,6 +1048,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     userTextRef.current = '';
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
+    lastLocalAttachRef.current = null;
     speechGateRef.current.reset();
     setWaitingSilence(false);
     go('connecting');
@@ -1278,6 +1283,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
             const functionResponses: Array<{ id: string; name: string; response: { result: unknown } }> = [];
             let prevExternalClick = false;
+            let attachCalledThisBatch = false;
 
             // Executa EM SEQUÊNCIA (ex.: abrir Flow → clicar Novo projeto → ir no chat inferior direito → colar prompt!)
             for (const call of msg.toolCall.functionCalls as any[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -1366,9 +1372,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   continue;
                 }
 
-                // 0C. Pegar foto baixada no computador / galeria do celular e enviar ao Flow
+                // 0C. Pegar foto baixada no computador / galeria do celular e enviar ao Flow (STRICT 1x!)
                 if (fnName === 'attach_local_image_to_flow') {
                   prevExternalClick = false;
+                  const attachSig = `${args.query ? String(args.query).trim().toLowerCase() : ''}|${
+                    args.index ? Number(args.index) : 1
+                  }|${args.promptText ? String(args.promptText).trim() : ''}`;
+                  const prevAttach = lastLocalAttachRef.current;
+                  if (attachCalledThisBatch || (prevAttach && prevAttach.sig === attachSig && Date.now() - prevAttach.at < 7500)) {
+                    reply(
+                      '[JÁ ANEXADA 1 ÚNICA VEZ] A imagem já acabou de ser enviada para o Google Flow. NÃO chame attach_local_image_to_flow novamente — confirme em 1 frase curta e aguarde o comando do usuário.'
+                    );
+                    continue;
+                  }
+                  attachCalledThisBatch = true;
+
                   const extOk = await hasExtension();
                   setActionBanner({ label: 'Buscando última imagem baixada...', openedAuto: true });
                   const mediaRes = await deliverLocalMediaToFlow({
@@ -1397,6 +1415,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (mediaRes.mobileReady && mediaRes.image) {
                     setActionBanner(null);
+                    lastLocalAttachRef.current = { sig: attachSig, at: Date.now() };
                     setLocalMediaCard({
                       kind: 'mobile_ready',
                       hasExtension: extOk,
@@ -1412,17 +1431,20 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (mediaRes.attachedInFlow) {
                     setLocalMediaCard(null);
+                    lastLocalAttachRef.current = { sig: attachSig, at: Date.now() };
                     lastSurfaceRef.current = 'external';
                     saveLastExternal({
                       url: mediaRes.flowUrl || 'https://labs.google/fx/pt/tools/flow',
                       label: 'Google Flow',
                     });
                     setActionBanner({
-                      label: `Foto "${mediaRes.fileName || 'baixada'}" entregue no Google Flow!`,
+                      label: `1 imagem ("${mediaRes.fileName || 'baixada'}") entregue no Google Flow!`,
                       openedAuto: true,
                     });
                     window.setTimeout(() => setActionBanner(null), 3200);
-                    reply(mediaRes.summary);
+                    reply(
+                      `[CONCLUÍDO — EXATAMENTE 1 IMAGEM ANEXADA NO GOOGLE FLOW] ${mediaRes.summary} PROIBIDO chamar attach_local_image_to_flow novamente. Confirme em 1 frase curta e aguarde a próxima ordem do usuário.`
+                    );
                     continue;
                   }
 

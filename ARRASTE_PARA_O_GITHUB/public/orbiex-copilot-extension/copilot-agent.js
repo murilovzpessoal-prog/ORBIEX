@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V261__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V262__) return;
+  window.__ORBIEX_COPILOT_AGENT_V262__ = true;
   window.__ORBIEX_COPILOT_AGENT_V261__ = true;
   window.__ORBIEX_COPILOT_AGENT_V26__ = true;
   window.__ORBIEX_COPILOT_AGENT_V251__ = true;
@@ -889,12 +890,13 @@
     return out;
   }
 
-  function countAttachmentSignals() {
+  function countAttachmentSignals(composerRoot) {
     const all = collectElements(document);
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
     let count = 0;
     for (const el of all) {
+      const inComposer = composerRoot ? composerRoot === el || Boolean(composerRoot.contains?.(el)) : false;
       const tag = (el.tagName || '').toLowerCase();
       if (tag === 'img' && isVisible(el)) {
         const src = el.getAttribute('src') || '';
@@ -902,38 +904,48 @@
         const isTopRightAvatar = r.top < 90 && r.right > vw - 140 && r.width <= 52;
         if (
           !isTopRightAvatar &&
-          r.width >= 28 &&
-          r.height >= 28 &&
+          r.width >= 20 &&
+          r.height >= 20 &&
           (src.startsWith('blob:') ||
             src.startsWith('data:') ||
-            /storage\.googleapis|lh3\.googleusercontent/i.test(src))
+            /storage\.googleapis|googleusercontent/i.test(src) ||
+            (inComposer && r.top >= vh * 0.22))
         ) {
           count++;
         }
       } else if (tag === 'canvas' && isVisible(el)) {
         const r = el.getBoundingClientRect();
-        if (r.width >= 28 && r.height >= 28 && r.top >= vh * 0.28) {
+        if (r.width >= 28 && r.height >= 28 && r.top >= vh * 0.25) {
           count++;
         }
       } else if (tag === 'button' && isVisible(el)) {
         const meta = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
-        if (
+        const txt = norm(el.innerText || el.textContent || '');
+        const isRemoveBtn =
           /\b(remover|remove|excluir|delete|clear|descartar)\b/.test(meta) &&
-          /image|imagem|frame|quadro|asset|anexo|ingredient|media|midia/.test(meta)
-        ) {
+          (/image|imagem|frame|quadro|asset|anexo|ingredient|media|midia/.test(meta) || inComposer);
+        const isComposerCloseIcon = inComposer && /^(close|cancel|x)$/.test(txt);
+        if (isRemoveBtn || isComposerCloseIcon) {
           count++;
         }
+      } else if (
+        inComposer &&
+        isVisible(el) &&
+        ((el.getAttribute('role') || '').toLowerCase() === 'progressbar' ||
+          el.getAttribute('aria-busy') === 'true')
+      ) {
+        count++;
       }
     }
     return count;
   }
 
-  async function waitForAttachmentIncrease(beforeCount, maxWaitMs = 520) {
+  async function waitForAttachmentIncrease(beforeCount, composerRoot, maxWaitMs = 1600) {
     const step = 120;
     const tries = Math.max(1, Math.ceil(maxWaitMs / step));
     for (let i = 0; i < tries; i++) {
       await new Promise((r) => setTimeout(r, step));
-      if (countAttachmentSignals() > beforeCount) return true;
+      if (countAttachmentSignals(composerRoot) > beforeCount) return true;
     }
     return false;
   }
@@ -976,188 +988,222 @@
     } else {
       inputEl.files = dt.files;
     }
-    inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
+  function findBestSingleFileInput(fileInputs, editable) {
+    if (!fileInputs.length) return null;
+    if (!editable) return fileInputs.length === 1 ? fileInputs[0] : null;
+    const editableAncestors = getDeepAncestors(editable, 6);
+    const depthMap = new Map(editableAncestors.map((p, idx) => [p, idx]));
+    let best = null;
+    let bestDepth = 999;
+    for (const inputEl of fileInputs) {
+      const inpAncs = getDeepAncestors(inputEl, 6);
+      for (const p of inpAncs) {
+        if (depthMap.has(p)) {
+          const d = depthMap.get(p);
+          if (d < bestDepth) {
+            bestDepth = d;
+            best = inputEl;
+          }
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
   /**
-   * Entrega e anexa uma imagem diretamente dentro do editor ativo (Google Flow / IA)
-   * atravessando Shadow DOM, convertendo formato se necessário e testando FileInput, Drop e Paste.
+   * Entrega e anexa UMA ÚNICA imagem diretamente no editor ativo (Google Flow / IA).
+   * Trava cross-extension + disparo estritamente único garante zero duplicações.
    */
   async function attachImageToPage(payload) {
-    const { base64Data, mimeType = 'image/jpeg', fileName = 'orbiex-produto.jpg', promptFieldHint = 'prompt' } = payload || {};
+    const {
+      base64Data,
+      mimeType = 'image/jpeg',
+      fileName = 'orbiex-produto.jpg',
+      promptFieldHint = 'prompt',
+      allowDuplicate = false,
+    } = payload || {};
     if (!base64Data) {
       return { ok: false, error: 'Dados da imagem ausentes.' };
     }
 
-    let file;
-    let fileBlob;
-    try {
-      const bytes = base64ToUint8Array(base64Data);
-      const rawType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-      const rawBlob = new Blob([bytes], { type: rawType });
-      const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
-      fileBlob = normImg.blob;
-      file = new File([normImg.blob], normImg.safeName, {
-        type: normImg.safeType,
-        lastModified: Date.now(),
-      });
-    } catch (err) {
-      return { ok: false, error: `Falha ao montar arquivo de imagem: ${err?.message || err}` };
-    }
-
-    const beforeCount = countAttachmentSignals();
-    const all = collectElements(document);
-    const editableMatch = findBestInputLocalScored(promptFieldHint || 'prompt', '');
-    const editable = editableMatch?.el || null;
-
-    // 1. Tenta todos os input[type="file"] de imagem no DOM / Shadow DOM (sem nunca chamar .click())
-    const fileInputs = all.filter((el) => {
-      if ((el.tagName || '').toLowerCase() !== 'input') return false;
-      if ((el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
-      if (el.disabled) return false;
-      const accept = (el.getAttribute('accept') || '').toLowerCase();
-      return !accept || accept.includes('image') || accept.includes('*');
-    });
-
-    if (fileInputs.length > 0 && editable) {
-      const ancestors = new Set(getDeepAncestors(editable, 7));
-      fileInputs.sort((a, b) => {
-        const aAnc = getDeepAncestors(a, 7).some((p) => ancestors.has(p)) ? 1 : 0;
-        const bAnc = getDeepAncestors(b, 7).some((p) => ancestors.has(p)) ? 1 : 0;
-        return bAnc - aAnc;
-      });
-    }
-
-    for (const inputEl of fileInputs) {
-      try {
-        assignFilesToInput(inputEl, file);
-        const increased = await waitForAttachmentIncrease(beforeCount, 420);
-        if (increased) {
-          if (editable) highlightElement(editable, 'Imagem anexada no Flow!');
-          else flashHudStatus('Imagem anexada no Flow!');
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: true,
-            method: 'file_input',
-            fileName: file.name,
-            message: 'Imagem anexada diretamente no Google Flow.',
-          };
-        }
-      } catch {
-        /* tenta próximo input ou drop */
-      }
-    }
-
-    // 2. Drag & Drop atravessando Shadow DOM + ancestrais do compositor + main/dropzone
-    const dropTargets = [];
-    const seenDrop = new Set();
-    const addDrop = (el) => {
-      if (el && !seenDrop.has(el)) {
-        seenDrop.add(el);
-        dropTargets.push(el);
-      }
-    };
-    if (editable) {
-      addDrop(editable);
-      for (const anc of getDeepAncestors(editable, 5)) addDrop(anc);
-    }
-    addDrop(all.find((el) => /drop/i.test(`${el.getAttribute?.('data-testid') || ''} ${el.className || ''}`)));
-    addDrop(document.querySelector('main'));
-    addDrop(document.body);
-
-    for (const targetEl of dropTargets.slice(0, 6)) {
-      try {
-        const dtDrop = new DataTransfer();
-        dtDrop.items.add(file);
-        for (const evType of ['dragenter', 'dragover', 'drop']) {
-          targetEl.dispatchEvent(
-            new DragEvent(evType, {
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-              dataTransfer: dtDrop,
-            })
-          );
-        }
-      } catch {
-        /* segue para o próximo alvo */
-      }
-    }
-    if (dropTargets.length > 0 && (await waitForAttachmentIncrease(beforeCount, 460))) {
-      highlightElement(editable || dropTargets[0], 'Imagem solta no Flow!');
+    const rootEl = document.documentElement || document.body;
+    const nowTs = Date.now();
+    const inflightAt = Number(rootEl?.getAttribute?.('data-orbiex-attach-inflight') || '0');
+    if (inflightAt && nowTs - inflightAt < 10000) {
       return {
         ok: true,
         attached: true,
-        previewDetected: true,
-        method: 'drop',
-        fileName: file.name,
-        message: 'Imagem entregue diretamente no Google Flow.',
+        deduped: true,
+        method: 'deduped_inflight',
+        fileName,
+        message: 'Imagem já está sendo anexada no Google Flow (protegida contra duplicação).',
       };
     }
 
-    // 3. ClipboardEvent('paste') no editor focado + backup no clipboard real se a página estiver focada
-    if (editable) {
+    const attachSig = `${fileName}|${String(base64Data).length}|${String(base64Data).slice(0, 24)}`;
+    const lastRaw = rootEl?.getAttribute?.('data-orbiex-last-attach') || '';
+    if (!allowDuplicate && lastRaw) {
+      const sep = lastRaw.indexOf('::');
+      const lastTs = Number(sep >= 0 ? lastRaw.slice(0, sep) : '0');
+      const lastSig = sep >= 0 ? lastRaw.slice(sep + 2) : '';
+      if (lastSig === attachSig && nowTs - lastTs < 6500) {
+        return {
+          ok: true,
+          attached: true,
+          deduped: true,
+          method: 'deduped_recent',
+          fileName,
+          message: `Imagem "${fileName}" já foi entregue uma única vez no Google Flow.`,
+        };
+      }
+    }
+
+    rootEl?.setAttribute?.('data-orbiex-attach-inflight', String(nowTs));
+
+    try {
+      let file;
       try {
-        simulateRealClick(editable);
-        await new Promise((r) => setTimeout(r, 25));
-        const dtPaste = new DataTransfer();
-        dtPaste.items.add(file);
-        editable.dispatchEvent(
-          new ClipboardEvent('paste', {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            clipboardData: dtPaste,
-          })
-        );
-        if (await waitForAttachmentIncrease(beforeCount, 420)) {
+        const bytes = base64ToUint8Array(base64Data);
+        const rawType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+        const rawBlob = new Blob([bytes], { type: rawType });
+        const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
+        file = new File([normImg.blob], normImg.safeName, {
+          type: normImg.safeType,
+          lastModified: Date.now(),
+        });
+      } catch (err) {
+        return { ok: false, error: `Falha ao montar arquivo de imagem: ${err?.message || err}` };
+      }
+
+      const all = collectElements(document);
+      const editableMatch = findBestInputLocalScored(promptFieldHint || 'prompt', '');
+      const editable = editableMatch?.el || null;
+      const editableAncs = editable ? getDeepAncestors(editable, 4) : [];
+      const composerRoot = editableAncs[Math.min(2, editableAncs.length - 1)] || editable?.parentElement || null;
+      const beforeCount = countAttachmentSignals(composerRoot);
+
+      const fileInputs = all.filter((el) => {
+        if ((el.tagName || '').toLowerCase() !== 'input') return false;
+        if ((el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
+        if (el.disabled) return false;
+        const accept = (el.getAttribute('accept') || '').toLowerCase();
+        return !accept || accept.includes('image') || accept.includes('*');
+      });
+
+      const bestInput = findBestSingleFileInput(fileInputs, editable);
+
+      // Caminho 1 (Preferencial & Único): 1 único <input type="file"> dentro do compositor — NUNCA dispara loop em vários inputs nem acumula Drop/Paste depois!
+      if (bestInput) {
+        try {
+          assignFilesToInput(bestInput, file);
+          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1600);
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          if (increased) {
+            if (editable) highlightElement(editable, '1 imagem anexada no Flow!');
+            else flashHudStatus('1 imagem anexada no Flow!');
+          } else {
+            if (editable) highlightElement(editable, 'Imagem enviada ao Flow!');
+          }
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: increased,
+            method: 'file_input',
+            fileName: file.name,
+            message: increased
+              ? 'Imagem anexada 1 única vez diretamente no Google Flow.'
+              : 'Imagem enviada 1 única vez para o campo do Google Flow.',
+          };
+        } catch {
+          /* Só tenta o próximo método único se assignFilesToInput lançar exceção */
+        }
+      }
+
+      // Caminho 2 (Único): 1 único Drag & Drop (bubbles: true propaga pelos ancestrais — PROIBIDO disparar em 6 ancestrais!)
+      const scopedList = composerRoot ? collectElements(composerRoot) : all;
+      const explicitDropZone = scopedList.find((el) =>
+        /drop/i.test(`${el.getAttribute?.('data-testid') || ''} ${el.className || ''}`)
+      );
+      const dropTarget = explicitDropZone || editable || document.querySelector('main') || document.body;
+
+      if (dropTarget) {
+        try {
+          const dtDrop = new DataTransfer();
+          dtDrop.items.add(file);
+          for (const evType of ['dragenter', 'dragover', 'drop']) {
+            dropTarget.dispatchEvent(
+              new DragEvent(evType, {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                dataTransfer: dtDrop,
+              })
+            );
+          }
+          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1600);
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          highlightElement(editable || dropTarget, increased ? '1 imagem solta no Flow!' : 'Imagem enviada ao Flow!');
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: increased,
+            method: 'drop',
+            fileName: file.name,
+            message: increased
+              ? 'Imagem entregue 1 única vez diretamente no Google Flow.'
+              : 'Imagem entregue 1 única vez ao editor do Google Flow.',
+          };
+        } catch {
+          /* Só tenta Paste se DragEvent falhar/lançar exceção */
+        }
+      }
+
+      // Caminho 3 (Fallback final se Drop não estiver disponível)
+      if (editable) {
+        try {
+          simulateRealClick(editable);
+          await new Promise((r) => setTimeout(r, 25));
+          const dtPaste = new DataTransfer();
+          dtPaste.items.add(file);
+          editable.dispatchEvent(
+            new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clipboardData: dtPaste,
+            })
+          );
+          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200);
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
           highlightElement(editable, 'Imagem colada no Flow!');
           return {
             ok: true,
             attached: true,
-            previewDetected: true,
+            previewDetected: increased,
             method: 'paste',
             fileName: file.name,
-            message: 'Imagem colada diretamente no editor do Flow.',
+            message: 'Imagem colada 1 única vez no editor do Google Flow.',
           };
+        } catch {
+          /* segue */
         }
-      } catch {
-        /* segue */
       }
-    }
 
-    let copiedToClipboard = false;
-    try {
-      if (
-        document.hasFocus?.() &&
-        navigator.clipboard?.write &&
-        typeof ClipboardItem !== 'undefined' &&
-        fileBlob
-      ) {
-        const pngPrep = await normalizeBlobToFlowCompatible(fileBlob, file.name, file.type);
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPrep.blob })]);
-        copiedToClipboard = true;
-      }
-    } catch {
-      copiedToClipboard = false;
+      return {
+        ok: false,
+        attached: false,
+        previewDetected: false,
+        method: 'none',
+        fileName: file.name,
+        error: 'O editor de projeto do Google Flow ainda não está aberto ou pronto para receber a imagem.',
+      };
+    } finally {
+      rootEl?.removeAttribute?.('data-orbiex-attach-inflight');
     }
-
-    const hadTarget = Boolean(editable || fileInputs.length > 0);
-    return {
-      ok: hadTarget,
-      attached: hadTarget && (fileInputs.some((fi) => fi.files && fi.files.length > 0) || copiedToClipboard),
-      previewDetected: false,
-      copiedToClipboard,
-      method: fileInputs.length > 0 ? 'file_input_unconfirmed' : editable ? 'drop_unconfirmed' : 'none',
-      fileName: file.name,
-      message: !hadTarget
-        ? 'O editor de projeto do Google Flow ainda não está aberto ou precisa estar logado para receber a imagem.'
-        : copiedToClipboard
-        ? 'Enviei a imagem ao editor e também deixei copiada (se o Flow bloquear envio automático, pressione Cmd+V / Ctrl+V no campo).'
-        : 'Enviei os dados da imagem ao editor do Flow (confira a miniatura ou use o arquivo salvo em Downloads).',
-    };
   }
 
   async function executeLegacyDomAction(payload) {

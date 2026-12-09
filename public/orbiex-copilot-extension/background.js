@@ -12,11 +12,552 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.3';
+const EXT_VERSION = '2.6.4';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 let attachInFlightPromise = null;
 let lastBgAttachKey = '';
 let lastBgAttachAt = 0;
+
+/**
+ * Executada diretamente no world: 'MAIN' da aba do Google Flow para garantir
+ * File, Blob, DataTransfer, DragEvent e ClipboardEvent 100% nativos do DOM da página
+ * + re-codificação sRGB limpa via <canvas> + detecção do toast de erro do Flow.
+ */
+async function mainWorldAttachToFlow(payload) {
+  const {
+    base64Data,
+    mimeType = 'image/jpeg',
+    fileName = 'orbiex-produto.jpg',
+    promptFieldHint = 'prompt',
+    allowDuplicate = false,
+  } = payload || {};
+  if (!base64Data) return { ok: false, error: 'Dados da imagem ausentes.' };
+
+  const rootEl = document.documentElement || document.body;
+  const nowTs = Date.now();
+  const inflightAt = Number(rootEl?.getAttribute?.('data-orbiex-attach-inflight') || '0');
+  if (inflightAt && nowTs - inflightAt < 10000) {
+    return {
+      ok: true,
+      attached: true,
+      deduped: true,
+      method: 'deduped_inflight',
+      fileName,
+      message: 'Anexo já em andamento no Google Flow.',
+    };
+  }
+
+  const attachSig = `${fileName}|${String(base64Data).length}|${String(base64Data).slice(0, 24)}`;
+  const lastRaw = rootEl?.getAttribute?.('data-orbiex-last-attach') || '';
+  if (!allowDuplicate && lastRaw) {
+    const sep = lastRaw.indexOf('::');
+    const lastTs = Number(sep >= 0 ? lastRaw.slice(0, sep) : '0');
+    const lastSig = sep >= 0 ? lastRaw.slice(sep + 2) : '';
+    if (lastSig === attachSig && nowTs - lastTs < 6500) {
+      return {
+        ok: true,
+        attached: true,
+        deduped: true,
+        method: 'deduped_recent',
+        fileName,
+        message: `Imagem "${fileName}" já foi entregue uma única vez no chat do Google Flow.`,
+      };
+    }
+  }
+
+  const norm = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  function collectAll(root, out = []) {
+    if (!root) return out;
+    const list = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (el.id === 'orbiex-copilot-hud-host' || el.id === 'orbiex-som-overlay') continue;
+      out.push(el);
+      if (el.shadowRoot) collectAll(el.shadowRoot, out);
+    }
+    return out;
+  }
+
+  function isVis(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+    const st = window.getComputedStyle(el);
+    return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') >= 0.05;
+  }
+
+  function isEditable(el) {
+    if (!el) return false;
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'textarea') return !el.disabled && !el.readOnly;
+    if (tag === 'input') {
+      const tp = (el.getAttribute('type') || 'text').toLowerCase();
+      return ['text', 'search', 'url', ''].includes(tp) && !el.disabled && !el.readOnly;
+    }
+    if (el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.getAttribute('contenteditable') === 'plaintext-only') {
+      return true;
+    }
+    return (el.getAttribute('role') || '').toLowerCase() === 'textbox';
+  }
+
+  function deepAncs(el, maxD = 4) {
+    const out = [];
+    let cur = el;
+    for (let i = 0; i < maxD && cur; i++) {
+      let nx = cur.parentElement;
+      if (!nx && typeof cur.getRootNode === 'function') {
+        const rt = cur.getRootNode();
+        if (rt && rt.host) nx = rt.host;
+      }
+      if (!nx || nx === cur) break;
+      out.push(nx);
+      cur = nx;
+    }
+    return out;
+  }
+
+  function detectMagic(bytes) {
+    if (!bytes || bytes.length < 4) return 'invalid';
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+      return 'image/webp';
+    }
+    if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'image/heif';
+    let head = '';
+    for (let i = 0; i < Math.min(24, bytes.length); i++) head += String.fromCharCode(bytes[i]);
+    if (/^\s*(<!doctype|<html|<svg|<xml|\{)/i.test(head)) return 'invalid';
+    return '';
+  }
+
+  function sanitizeName(name, outMime) {
+    const ext = outMime === 'image/png' ? '.png' : '.jpg';
+    const stem = String(name || 'orbiex-imagem')
+      .replace(/\.[^.]+$/, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 44);
+    return `${stem || 'orbiex-imagem'}${ext}`;
+  }
+
+  async function buildCleanFlowFile() {
+    const cleanB64 = String(base64Data || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    const bin = atob(cleanB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+    const magic = detectMagic(bytes);
+    if (magic === 'invalid') {
+      throw new Error('O arquivo baixado não é uma imagem válida (HTML/texto detectado).');
+    }
+    const rawType = magic || (mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg');
+    const rawBlob = new Blob([bytes], { type: rawType });
+
+    // Decodifica pixels reais e re-codifica em JPEG sRGB limpo (ou PNG pequeno) garantindo compatibilidade 100% com uploadUserImage do Flow
+    let bmp = null;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bmp = await createImageBitmap(rawBlob, { imageOrientation: 'from-image' });
+      } catch {
+        try {
+          bmp = await createImageBitmap(rawBlob);
+        } catch {
+          bmp = null;
+        }
+      }
+    }
+
+    let imgW = bmp?.width || 0;
+    let imgH = bmp?.height || 0;
+    let drawSource = bmp;
+
+    if (!drawSource && typeof Image !== 'undefined') {
+      const objUrl = URL.createObjectURL(rawBlob);
+      try {
+        drawSource = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('Decode falhou'));
+          im.src = objUrl;
+        });
+        imgW = drawSource.naturalWidth || drawSource.width || 0;
+        imgH = drawSource.naturalHeight || drawSource.height || 0;
+      } catch {
+        drawSource = null;
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    }
+
+    if (!drawSource || imgW < 16 || imgH < 16) {
+      throw new Error('Não foi possível decodificar uma imagem válida para enviar ao Google Flow.');
+    }
+
+    let targetW = imgW;
+    let targetH = imgH;
+    const maxEdge = Math.max(imgW, imgH);
+    const minEdge = Math.min(imgW, imgH);
+    if (maxEdge > 1600) {
+      const scale = 1600 / maxEdge;
+      targetW = Math.round(imgW * scale);
+      targetH = Math.round(imgH * scale);
+    } else if (minEdge < 256) {
+      const scale = Math.min(8, 256 / minEdge);
+      targetW = Math.round(imgW * scale);
+      targetH = Math.round(imgH * scale);
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, targetW);
+    canvas.height = Math.max(1, targetH);
+    const ctx2d = canvas.getContext('2d');
+    if (ctx2d) {
+      if (rawType !== 'image/png') {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx2d.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
+      if (bmp && typeof bmp.close === 'function') bmp.close();
+
+      let outType = rawType === 'image/png' ? 'image/png' : 'image/jpeg';
+      let outBlob = await new Promise((r) => canvas.toBlob(r, outType, outType === 'image/jpeg' ? 0.92 : undefined));
+      if (!outBlob || (outType === 'image/png' && outBlob.size > 2.4 * 1024 * 1024)) {
+        outType = 'image/jpeg';
+        const jpgCanvas = document.createElement('canvas');
+        jpgCanvas.width = canvas.width;
+        jpgCanvas.height = canvas.height;
+        const jctx = jpgCanvas.getContext('2d');
+        jctx.fillStyle = '#ffffff';
+        jctx.fillRect(0, 0, jpgCanvas.width, jpgCanvas.height);
+        jctx.drawImage(canvas, 0, 0);
+        outBlob = await new Promise((r) => jpgCanvas.toBlob(r, 'image/jpeg', 0.9));
+      }
+      if (outBlob && outBlob.size > 0) {
+        return new File([outBlob], sanitizeName(fileName, outType), {
+          type: outType,
+          lastModified: Date.now(),
+        });
+      }
+    }
+
+    return new File([rawBlob], sanitizeName(fileName, rawType), {
+      type: rawType,
+      lastModified: Date.now(),
+    });
+  }
+
+  function hasUploadErrorToast() {
+    const all = collectAll(document);
+    for (const el of all) {
+      if (!isVis(el)) continue;
+      const txt = norm(el.innerText || el.textContent || '');
+      if (!txt || txt.length > 180) continue;
+      if (/image upload failed|falha no upload|upload failed\. please try again/i.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function countSignals(composerRoot) {
+    const all = collectAll(document);
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    let count = 0;
+    for (const el of all) {
+      const inComp = composerRoot ? composerRoot === el || Boolean(composerRoot.contains?.(el)) : false;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'img' && isVis(el)) {
+        const src = el.getAttribute('src') || '';
+        const r = el.getBoundingClientRect();
+        const isAvatar = r.top < 90 && r.right > vw - 140 && r.width <= 52;
+        if (
+          !isAvatar &&
+          r.width >= 20 &&
+          r.height >= 20 &&
+          (src.startsWith('blob:') ||
+            src.startsWith('data:') ||
+            /storage\.googleapis|googleusercontent/i.test(src) ||
+            (inComp && r.top >= vh * 0.22))
+        ) {
+          count++;
+        }
+      } else if (tag === 'canvas' && isVis(el)) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 28 && r.height >= 28 && r.top >= vh * 0.25) count++;
+      } else if (tag === 'button' && isVis(el)) {
+        const meta = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
+        const txt = norm(el.innerText || el.textContent || '');
+        if (
+          (/\b(remover|remove|excluir|delete|clear|descartar)\b/.test(meta) &&
+            (/image|imagem|frame|quadro|asset|anexo|ingredient|media|midia/.test(meta) || inComp)) ||
+          (inComp && /^(close|cancel|x)$/.test(txt))
+        ) {
+          count++;
+        }
+      } else if (
+        inComp &&
+        isVis(el) &&
+        ((el.getAttribute('role') || '').toLowerCase() === 'progressbar' || el.getAttribute('aria-busy') === 'true')
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async function waitUploadOutcome(beforeCount, composerRoot, maxMs = 1700) {
+    const step = 125;
+    const tries = Math.max(1, Math.ceil(maxMs / step));
+    for (let i = 0; i < tries; i++) {
+      await new Promise((r) => setTimeout(r, step));
+      if (hasUploadErrorToast()) return { status: 'error_toast' };
+      if (countSignals(composerRoot) > beforeCount) {
+        await new Promise((r) => setTimeout(r, 180));
+        if (hasUploadErrorToast()) return { status: 'error_toast' };
+        return { status: 'increased' };
+      }
+    }
+    return { status: 'unchanged' };
+  }
+
+  function clickSafe(el) {
+    try {
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    } catch {
+      /* ignore */
+    }
+    for (const evName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      try {
+        el.dispatchEvent(new MouseEvent(evName, { bubbles: true, cancelable: true, view: window }));
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      if (typeof el.click === 'function') el.click();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  rootEl?.setAttribute?.('data-orbiex-attach-inflight', String(nowTs));
+  try {
+    let file;
+    try {
+      file = await buildCleanFlowFile();
+    } catch (err) {
+      return { ok: false, invalidImage: true, fileName, error: err?.message || 'Imagem inválida.' };
+    }
+
+    const all = collectAll(document);
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    let editable = null;
+    let bestSc = -999;
+    for (const el of all) {
+      if (!isEditable(el) || !isVis(el)) continue;
+      const meta = norm(
+        `${el.getAttribute('aria-label') || ''} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('type') || ''}`
+      );
+      if ((el.getAttribute('type') || '').toLowerCase() === 'search') continue;
+      if (/\b(pesquisar|search|buscar|filtrar|filter|nome do projeto|project title)\b/.test(meta)) continue;
+      const r = el.getBoundingClientRect();
+      const yPct = ((r.top + r.height / 2) / vh) * 100;
+      let sc = (yPct >= 48 ? 48 : 0) + (meta.includes('prompt') || meta.includes('descrev') || meta.includes('video') ? 32 : 0);
+      if ((el.tagName || '').toLowerCase() === 'textarea' || el.isContentEditable) sc += 14;
+      sc += Math.min(18, (r.width * r.height) / 5500);
+      if (sc > bestSc) {
+        bestSc = sc;
+        editable = el;
+      }
+    }
+
+    const edAncs = editable ? deepAncs(editable, 4) : [];
+    const composerRoot = edAncs[Math.min(2, edAncs.length - 1)] || editable?.parentElement || null;
+    const beforeCount = countSignals(composerRoot);
+
+    const fileInputs = all.filter((el) => {
+      if ((el.tagName || '').toLowerCase() !== 'input') return false;
+      if ((el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
+      if (el.disabled) return false;
+      const ac = (el.getAttribute('accept') || '').toLowerCase();
+      return !ac || ac.includes('image') || ac.includes('*');
+    });
+
+    let bestInput = null;
+    if (fileInputs.length && editable) {
+      const tightMap = new Map(deepAncs(editable, 3).map((p, idx) => [p, idx]));
+      let bestD = 999;
+      for (const fi of fileInputs) {
+        for (const p of deepAncs(fi, 3)) {
+          if (tightMap.has(p) && tightMap.get(p) < bestD) {
+            bestD = tightMap.get(p);
+            bestInput = fi;
+            break;
+          }
+        }
+      }
+    } else if (!editable && fileInputs.length === 1) {
+      bestInput = fileInputs[0];
+    }
+
+    // 1. Tenta input[type="file"] nativo no MAIN world
+    if (bestInput) {
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'files')?.set;
+        if (setter) setter.call(bestInput, dt.files);
+        else bestInput.files = dt.files;
+        bestInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+        const outcome = await waitUploadOutcome(beforeCount, composerRoot, 1700);
+        if (outcome.status === 'error_toast') {
+          return {
+            ok: false,
+            uploadRejectedByFlow: true,
+            fileName: file.name,
+            error: 'O Google Flow recusou o arquivo ("Image upload failed"). Tente outra foto ou mude o formato no Flow.',
+          };
+        }
+        if (outcome.status === 'increased') {
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'main_file_input',
+            fileName: file.name,
+            message: 'Imagem enviada 1 única vez no chat do Google Flow.',
+          };
+        }
+        try {
+          bestInput.value = '';
+        } catch {
+          /* ignore */
+        }
+      } catch {
+        /* segue */
+      }
+    }
+
+    // 2. Drag & Drop no MAIN world direto no chat
+    const dropTarget = editable || composerRoot || document.querySelector('main') || document.body;
+    let didDrop = false;
+    if (dropTarget) {
+      try {
+        if (editable) {
+          clickSafe(editable);
+          if (typeof editable.focus === 'function') editable.focus();
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        const dtDrop = new DataTransfer();
+        dtDrop.items.add(file);
+        for (const evType of ['dragenter', 'dragover', 'drop']) {
+          dropTarget.dispatchEvent(
+            new DragEvent(evType, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              dataTransfer: dtDrop,
+            })
+          );
+        }
+        didDrop = true;
+        const outcome = await waitUploadOutcome(beforeCount, composerRoot, 1700);
+        if (outcome.status === 'error_toast') {
+          return {
+            ok: false,
+            uploadRejectedByFlow: true,
+            fileName: file.name,
+            error: 'O Google Flow mostrou "Image upload failed" ao receber a imagem.',
+          };
+        }
+        if (outcome.status === 'increased') {
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'main_drop',
+            fileName: file.name,
+            message: 'Imagem entregue 1 única vez no chat do Google Flow.',
+          };
+        }
+      } catch {
+        /* segue */
+      }
+    }
+
+    // 3. Paste no MAIN world no campo de chat focado
+    let didPaste = false;
+    if (editable) {
+      try {
+        clickSafe(editable);
+        if (typeof editable.focus === 'function') editable.focus();
+        await new Promise((r) => setTimeout(r, 40));
+        const dtPaste = new DataTransfer();
+        dtPaste.items.add(file);
+        editable.dispatchEvent(
+          new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clipboardData: dtPaste,
+          })
+        );
+        didPaste = true;
+        const outcome = await waitUploadOutcome(beforeCount, composerRoot, 1400);
+        if (outcome.status === 'error_toast') {
+          return {
+            ok: false,
+            uploadRejectedByFlow: true,
+            fileName: file.name,
+            error: 'O Google Flow mostrou "Image upload failed" ao colar a imagem.',
+          };
+        }
+        if (outcome.status === 'increased') {
+          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'main_paste',
+            fileName: file.name,
+            message: 'Imagem colada 1 única vez no chat do Google Flow.',
+          };
+        }
+      } catch {
+        /* segue */
+      }
+    }
+
+    return {
+      ok: Boolean(editable || bestInput),
+      attached: false,
+      previewDetected: false,
+      method: didPaste ? 'main_paste_unconfirmed' : didDrop ? 'main_drop_unconfirmed' : 'none',
+      fileName: file.name,
+      message: !editable
+        ? 'Abra um Novo projeto no Google Flow para o editor aparecer antes de enviar a imagem.'
+        : 'Tentei enviar a imagem para o chat do Flow, mas nenhuma miniatura apareceu. Confira se o Flow está em Frames/Ingredientes.',
+    };
+  } finally {
+    rootEl?.removeAttribute?.('data-orbiex-attach-inflight');
+  }
+}
 
 async function sendSingleAttachToTab(tab, attachPayload) {
   const sig = `${tab.id}|${attachPayload.fileName || ''}|${String(attachPayload.base64Data || '').length}|${String(attachPayload.base64Data || '').slice(0, 24)}`;
@@ -37,11 +578,31 @@ async function sendSingleAttachToTab(tab, attachPayload) {
   }
 
   attachInFlightPromise = (async () => {
-    const res = await sendToTabWithAutoInject(tab.id, {
-      type: 'ORBIEX_ATTACH_IMAGE',
-      payload: attachPayload,
-    });
-    if (res?.ok) {
+    let res = null;
+    if (chrome.scripting?.executeScript) {
+      try {
+        const execOut = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          world: 'MAIN',
+          func: mainWorldAttachToFlow,
+          args: [attachPayload],
+        });
+        if (Array.isArray(execOut) && execOut[0]?.result && typeof execOut[0].result.ok === 'boolean') {
+          res = execOut[0].result;
+        }
+      } catch {
+        res = null;
+      }
+    }
+
+    if (!res) {
+      res = await sendToTabWithAutoInject(tab.id, {
+        type: 'ORBIEX_ATTACH_IMAGE',
+        payload: attachPayload,
+      });
+    }
+
+    if (res?.ok && (res.attached || res.previewDetected)) {
       lastBgAttachKey = sig;
       lastBgAttachAt = Date.now();
     }
@@ -516,22 +1077,54 @@ function normalizeMatchText(s = '') {
     .trim();
 }
 
+function detectImageMagicMime(bytes) {
+  if (!bytes || bytes.length < 4) return 'invalid';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    let brand = '';
+    for (let i = 8; i < 12; i++) brand += String.fromCharCode(bytes[i]);
+    if (/^(avif|avis)$/i.test(brand)) return 'image/avif';
+    if (/^(heic|heix|mif1|msf1)$/i.test(brand)) return 'image/heic';
+  }
+  let head = '';
+  for (let i = 0; i < Math.min(24, bytes.length); i++) head += String.fromCharCode(bytes[i]);
+  if (/^\s*(<!doctype|<html|<svg|<xml|\{)/i.test(head)) return 'invalid';
+  return '';
+}
+
 async function readDownloadItemBytes(item) {
   const fileName = getBaseFilename(item.filename || item.url || 'imagem.jpg');
   const fallbackMime = inferImageMime(item.filename || item.url, item.mime || 'image/jpeg');
 
-  // 1. Tenta ler o arquivo físico local via file:// (funciona quando "Permitir acesso a URLs de arquivo" está ligado ou permitido)
+  // 1. Tenta ler o arquivo físico local via file:// (funciona quando "Permitir acesso a URLs de arquivo" está ligado)
   const fileUrl = pathToFileUrl(item.filename || '');
   if (fileUrl) {
     try {
       const localResp = await fetch(fileUrl);
       if (localResp.ok) {
         const buf = await localResp.arrayBuffer();
-        if (buf.byteLength > 0) {
+        const magic = detectImageMagicMime(new Uint8Array(buf));
+        if (buf.byteLength > 0 && magic !== 'invalid' && (magic || fallbackMime.startsWith('image/'))) {
           return {
             ok: true,
             base64Data: arrayBufferToBase64(buf),
-            mimeType: fallbackMime,
+            mimeType: magic || fallbackMime,
             fileName,
             source: 'local_file',
           };
@@ -542,27 +1135,30 @@ async function readDownloadItemBytes(item) {
     }
   }
 
-  // 2. Fallback direto via URL HTTP original (sem CORS graças ao host_permissions <all_urls>)
+  // 2. Fallback direto via URL HTTP original — valida Content-Type e assinatura binária (NUNCA injeta HTML/erro como imagem!)
   const remoteUrl = item.finalUrl || item.url || '';
   if (/^https?:\/\//i.test(remoteUrl)) {
     try {
       const rResp = await fetch(remoteUrl);
       if (rResp.ok) {
-        const ct = rResp.headers.get('content-type');
-        const mimeType = ct && ct.includes('image/') ? ct.split(';')[0].trim() : fallbackMime;
+        const ct = String(rResp.headers.get('content-type') || '').toLowerCase();
+        if (ct && /text\/|html|json|xml|javascript|svg/i.test(ct)) {
+          throw new Error('non_image_content_type');
+        }
         const buf = await rResp.arrayBuffer();
-        if (buf.byteLength > 0) {
+        const magic = detectImageMagicMime(new Uint8Array(buf));
+        if (buf.byteLength > 0 && magic && magic !== 'invalid') {
           return {
             ok: true,
             base64Data: arrayBufferToBase64(buf),
-            mimeType,
+            mimeType: magic || (ct.includes('image/') ? ct.split(';')[0].trim() : fallbackMime),
             fileName,
             source: 'download_url',
           };
         }
       }
     } catch {
-      /* URL expirada ou privada */
+      /* URL expirada, privada ou HTML */
     }
   }
 
@@ -934,9 +1530,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!imgResp.ok) {
           return { ok: false, version: EXT_VERSION, error: `Falha ao baixar imagem (${imgResp.status}).` };
         }
-        const ct = imgResp.headers.get('content-type');
-        if (ct && ct.includes('image/')) mimeType = ct.split(';')[0].trim();
+        const ct = String(imgResp.headers.get('content-type') || '').toLowerCase();
+        if (ct && /text\/|html|json|xml|javascript|svg/i.test(ct)) {
+          return { ok: false, version: EXT_VERSION, invalidImage: true, error: 'A URL da imagem retornou HTML/texto em vez de uma foto.' };
+        }
         const buf = await imgResp.arrayBuffer();
+        const magic = detectImageMagicMime(new Uint8Array(buf));
+        if (magic === 'invalid' || !buf.byteLength) {
+          return { ok: false, version: EXT_VERSION, invalidImage: true, error: 'Arquivo de imagem inválido ou vazio.' };
+        }
+        mimeType = magic || (ct && ct.includes('image/') ? ct.split(';')[0].trim() : mimeType);
         base64Data = arrayBufferToBase64(buf);
       } else {
         return { ok: false, version: EXT_VERSION, error: 'URL ou dados da imagem inválidos.' };

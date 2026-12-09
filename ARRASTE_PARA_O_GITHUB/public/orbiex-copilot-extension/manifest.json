@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Orbiex Copilot — Visão IA & Controle de Tela",
   "short_name": "Orbiex Copilot",
-  "version": "2.6.3",
+  "version": "2.6.4",
   "description": "Visão computacional, automação ultrarrápida, captura das últimas fotos baixadas e fluxo direto no Google Flow sem duplicar abas.",
   "permissions": [
     "tabs",
@@ -21,7 +21,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Orbiex Copilot v2.6.3 (Downloads + Modo Turbo)",
+    "default_title": "Orbiex Copilot v2.6.4 (Downloads + Modo Turbo)",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icon16.png",

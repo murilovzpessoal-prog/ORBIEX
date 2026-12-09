@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.6.3';
+export const LATEST_COPILOT_VERSION = '2.6.4';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -79,6 +79,8 @@ export interface CopilotResult {
   newProjectLabel?: string;
   needsLocalPermission?: boolean;
   fileAccessBlocked?: boolean;
+  invalidImage?: boolean;
+  uploadRejectedByFlow?: boolean;
   noDownloads?: boolean;
   filePath?: string;
   source?: string;

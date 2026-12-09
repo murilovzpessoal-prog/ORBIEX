@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V263__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V264__) return;
+  window.__ORBIEX_COPILOT_AGENT_V264__ = true;
   window.__ORBIEX_COPILOT_AGENT_V263__ = true;
   window.__ORBIEX_COPILOT_AGENT_V262__ = true;
   window.__ORBIEX_COPILOT_AGENT_V261__ = true;
@@ -956,41 +957,154 @@
     return count;
   }
 
+  function hasUploadErrorToast() {
+    const all = collectElements(document);
+    for (const el of all) {
+      if (!isVisible(el)) continue;
+      const txt = norm(el.innerText || el.textContent || '');
+      if (!txt || txt.length > 180) continue;
+      if (/image upload failed|falha no upload|upload failed\. please try again/i.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function waitForAttachmentIncrease(beforeCount, composerRoot, maxWaitMs = 1600) {
     const step = 120;
     const tries = Math.max(1, Math.ceil(maxWaitMs / step));
     for (let i = 0; i < tries; i++) {
       await new Promise((r) => setTimeout(r, step));
-      if (countAttachmentSignals(composerRoot) > beforeCount) return true;
+      if (hasUploadErrorToast()) return 'error_toast';
+      if (countAttachmentSignals(composerRoot) > beforeCount) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (hasUploadErrorToast()) return 'error_toast';
+        return true;
+      }
     }
     return false;
   }
 
+  function detectMagicBytesMime(bytes) {
+    if (!bytes || bytes.length < 4) return 'invalid';
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+    if (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+      return 'image/heif';
+    }
+    let head = '';
+    for (let i = 0; i < Math.min(24, bytes.length); i++) head += String.fromCharCode(bytes[i]);
+    if (/^\s*(<!doctype|<html|<svg|<xml|\{)/i.test(head)) return 'invalid';
+    return '';
+  }
+
+  function sanitizeFlowFileName(name, outMime) {
+    const ext = outMime === 'image/png' ? '.png' : '.jpg';
+    const stem = String(name || 'orbiex-imagem')
+      .replace(/\.[^.]+$/, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 44);
+    return `${stem || 'orbiex-imagem'}${ext}`;
+  }
+
   async function normalizeBlobToFlowCompatible(blob, fileName, mimeType) {
     const safeType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-    if (safeType === 'image/jpeg' || safeType === 'image/png') {
-      return { blob, safeType, safeName: fileName };
-    }
-    if (typeof createImageBitmap === 'function' && typeof document.createElement === 'function') {
-      try {
-        const bmp = await createImageBitmap(blob);
-        const canvas = document.createElement('canvas');
-        canvas.width = bmp.width;
-        canvas.height = bmp.height;
-        const ctx2d = canvas.getContext('2d');
-        if (ctx2d) {
-          ctx2d.drawImage(bmp, 0, 0);
-          const pngBlob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-          if (pngBlob) {
-            const safeName = fileName.replace(/\.[^.]+$/, '') + '.png';
-            return { blob: pngBlob, safeType: 'image/png', safeName };
+    const hasDecoder = typeof createImageBitmap === 'function' || typeof Image !== 'undefined';
+    if (hasDecoder && typeof document.createElement === 'function') {
+      let bmp = null;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+        } catch {
+          try {
+            bmp = await createImageBitmap(blob);
+          } catch {
+            bmp = null;
           }
         }
-      } catch {
-        /* mantém formato original */
+      }
+      let drawSource = bmp;
+      let imgW = bmp?.width || 0;
+      let imgH = bmp?.height || 0;
+      if (!drawSource && typeof Image !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+        const objUrl = URL.createObjectURL(blob);
+        try {
+          drawSource = await new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = () => reject(new Error('decode_failed'));
+            im.src = objUrl;
+          });
+          imgW = drawSource.naturalWidth || drawSource.width || 0;
+          imgH = drawSource.naturalHeight || drawSource.height || 0;
+        } catch {
+          drawSource = null;
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      }
+
+      if (drawSource && imgW >= 16 && imgH >= 16) {
+        let targetW = imgW;
+        let targetH = imgH;
+        const maxEdge = Math.max(imgW, imgH);
+        const minEdge = Math.min(imgW, imgH);
+        if (maxEdge > 1600) {
+          const s = 1600 / maxEdge;
+          targetW = Math.round(imgW * s);
+          targetH = Math.round(imgH * s);
+        } else if (minEdge < 256) {
+          const s = Math.min(8, 256 / minEdge);
+          targetW = Math.round(imgW * s);
+          targetH = Math.round(imgH * s);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, targetW);
+        canvas.height = Math.max(1, targetH);
+        const ctx2d = canvas.getContext('2d');
+        if (ctx2d) {
+          if (safeType !== 'image/png') {
+            ctx2d.fillStyle = '#ffffff';
+            ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          ctx2d.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
+          if (bmp && typeof bmp.close === 'function') bmp.close();
+
+          let outType = safeType === 'image/png' ? 'image/png' : 'image/jpeg';
+          let outBlob = await new Promise((res) =>
+            canvas.toBlob(res, outType, outType === 'image/jpeg' ? 0.92 : undefined)
+          );
+          if (!outBlob || (outType === 'image/png' && outBlob.size > 2.4 * 1024 * 1024)) {
+            outType = 'image/jpeg';
+            outBlob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.9));
+          }
+          if (outBlob && outBlob.size > 0) {
+            return { blob: outBlob, safeType: outType, safeName: sanitizeFlowFileName(fileName, outType) };
+          }
+        }
+      } else if (typeof createImageBitmap === 'function' && !drawSource) {
+        throw new Error('O arquivo baixado está corrompido ou não é uma imagem válida.');
       }
     }
-    return { blob, safeType, safeName: fileName };
+    return { blob, safeType, safeName: sanitizeFlowFileName(fileName, safeType) };
   }
 
   function assignFilesToInput(inputEl, file) {
@@ -1085,7 +1199,16 @@
       let file;
       try {
         const bytes = base64ToUint8Array(base64Data);
-        const rawType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+        const magic = detectMagicBytesMime(bytes);
+        if (magic === 'invalid') {
+          return {
+            ok: false,
+            invalidImage: true,
+            fileName,
+            error: 'O arquivo baixado retornou HTML/texto em vez de uma imagem válida.',
+          };
+        }
+        const rawType = magic || (mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg');
         const rawBlob = new Blob([bytes], { type: rawType });
         const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
         file = new File([normImg.blob], normImg.safeName, {
@@ -1093,7 +1216,12 @@
           lastModified: Date.now(),
         });
       } catch (err) {
-        return { ok: false, error: `Falha ao montar arquivo de imagem: ${err?.message || err}` };
+        return {
+          ok: false,
+          invalidImage: true,
+          fileName,
+          error: `Falha ao validar imagem: ${err?.message || err}`,
+        };
       }
 
       const all = collectElements(document);
@@ -1117,8 +1245,16 @@
       if (bestInput) {
         try {
           assignFilesToInput(bestInput, file);
-          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1250);
-          if (increased) {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1250);
+          if (outcome === 'error_toast') {
+            return {
+              ok: false,
+              uploadRejectedByFlow: true,
+              fileName: file.name,
+              error: 'O Google Flow recusou o upload ("Image upload failed"). Tente outra imagem ou mude no Flow para Frames.',
+            };
+          }
+          if (outcome === true) {
             rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
             if (editable) highlightElement(editable, '1 imagem anexada no chat do Flow!');
             else flashHudStatus('1 imagem anexada no Flow!');
@@ -1173,8 +1309,16 @@
             );
           }
           didDrop = true;
-          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1300);
-          if (increased) {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1300);
+          if (outcome === 'error_toast') {
+            return {
+              ok: false,
+              uploadRejectedByFlow: true,
+              fileName: file.name,
+              error: 'O Google Flow mostrou "Image upload failed" ao soltar a imagem.',
+            };
+          }
+          if (outcome === true) {
             rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
             highlightElement(editable || dropTarget, '1 imagem solta no chat do Flow!');
             return {
@@ -1209,8 +1353,16 @@
             })
           );
           didPaste = true;
-          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200);
-          if (increased) {
+          const outcome = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200);
+          if (outcome === 'error_toast') {
+            return {
+              ok: false,
+              uploadRejectedByFlow: true,
+              fileName: file.name,
+              error: 'O Google Flow mostrou "Image upload failed" ao colar a imagem.',
+            };
+          }
+          if (outcome === true) {
             rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
             highlightElement(editable, '1 imagem colada no chat do Flow!');
             return {

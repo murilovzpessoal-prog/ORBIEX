@@ -680,6 +680,17 @@ export async function deliverLocalMediaToFlow(opts: {
       };
     }
 
+    if (dlRes.uploadRejectedByFlow || dlRes.invalidImage) {
+      return {
+        ok: false,
+        fileName: dlRes.fileName,
+        flowUrl: dlRes.url,
+        summary:
+          dlRes.error ||
+          'O Google Flow recusou essa imagem ("Image upload failed"). Tente selecionar outra foto ou mudar no Flow para Frames/Ingredientes.',
+      };
+    }
+
     fileAccessBlocked = Boolean(dlRes.fileAccessBlocked);
     blockedFileName = String(dlRes.fileName || '');
   }

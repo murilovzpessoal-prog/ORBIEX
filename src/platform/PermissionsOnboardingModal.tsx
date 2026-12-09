@@ -280,7 +280,7 @@ export function PermissionsOnboardingModal() {
                     <Check size={24} strokeWidth={2.8} />
                   </div>
                   <h3 className="text-[16px] font-black text-emerald-300">
-                    Copilot v2.5 (Modo Turbo + Flow Automático) Conectado!
+                    Copilot v2.5.1 (Modo Turbo + Flow Automático) Conectado!
                   </h3>
                   <p className="text-[12.5px] leading-relaxed text-white/75">
                     Tudo pronto! Agora o Agente opera em velocidade máxima, abre seu Google Flow (<code className="text-white">flow.google.com</code>) sem duplicar abas, envia a imagem do produto direto para o editor e cola/envia os prompts automaticamente. Diga por voz: <strong className="text-white">“Orbiex, gerar vídeo”</strong>.
@@ -301,7 +301,7 @@ export function PermissionsOnboardingModal() {
                 <p className="text-[12.5px] leading-relaxed text-white/75">
                   {needsV2Upgrade ? (
                     <>
-                      <strong className="text-amber-300">Nova atualização gratuita disponível (v2.5 — Modo Turbo + Anexo Automático no Flow):</strong>{' '}
+                      <strong className="text-amber-300">Nova atualização gratuita disponível (v2.5.1 — Abertura Instantânea + Modo Turbo):</strong>{' '}
                       Atualize em 10 segundos e <strong className="text-white">remova todas as versões antigas repetidas</strong> em <code className="text-white">chrome://extensions</code> para clicar em milissegundos e entregar imagens dos produtos direto dentro do Google Flow:
                     </>
                   ) : (
@@ -322,10 +322,10 @@ export function PermissionsOnboardingModal() {
                     {CHROME_STORE_URL
                       ? 'Adicionar Extensão no Chrome (Grátis)'
                       : downloadedZip
-                      ? 'Pacote v2.5 Baixado! (Baixar Novamente)'
+                      ? 'Pacote v2.5.1 Baixado! (Baixar Novamente)'
                       : needsV2Upgrade
-                      ? '1. Baixar Atualização Copilot v2.5'
-                      : '1. Baixar Extensão Orbiex Copilot v2.5 (Grátis)'}
+                      ? '1. Baixar Atualização Copilot v2.5.1'
+                      : '1. Baixar Extensão Orbiex Copilot v2.5.1 (Grátis)'}
                   </span>
                 </button>
 
@@ -374,7 +374,7 @@ export function PermissionsOnboardingModal() {
                 <div className="flex items-center justify-between pt-1">
                   <span className="inline-flex items-center gap-2 text-[11px] text-white/45">
                     <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-                    {needsV2Upgrade ? 'Aguardando atualização v2.5...' : 'Aguardando ativação automática...'}
+                    {needsV2Upgrade ? 'Aguardando atualização v2.5.1...' : 'Aguardando ativação automática...'}
                   </span>
 
                   <button

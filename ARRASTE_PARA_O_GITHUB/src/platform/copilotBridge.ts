@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.5.0';
+export const LATEST_COPILOT_VERSION = '2.5.1';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -600,10 +600,11 @@ export async function copilotReturnToTab(
  */
 export async function copilotOpenTab(
   url: string,
-  opts?: { forceNewTab?: boolean; returnOnly?: boolean; hint?: string }
+  opts?: { forceNewTab?: boolean; returnOnly?: boolean; hint?: string; waitForLoad?: boolean }
 ): Promise<CopilotResult & { needsUpdateToReturn?: boolean }> {
   const forceNew = Boolean(opts?.forceNewTab);
   const wantReturnOnly = Boolean(opts?.returnOnly);
+  const waitForLoad = opts?.waitForLoad ?? false;
   const alreadyOpenedBefore = wasExternalServiceOpened(url);
 
   if (wantReturnOnly) {
@@ -611,27 +612,30 @@ export async function copilotOpenTab(
   }
 
   if (!forceNew) {
-    // 0. Verifica antes via FOCUS_EXISTING_TAB + LIST_OPEN_TABS para nunca duplicar nem na v2.3!
-    const existingPreCheck = await sendCopilotCommand('FOCUS_EXISTING_TAB', { url, hint: opts?.hint }, 6000);
-    if (existingPreCheck.ok) {
-      markExternalServiceOpened(existingPreCheck.url || url);
-      return existingPreCheck;
-    }
-    if (existingPreCheck.notFound) {
-      const listRes = await sendCopilotCommand('LIST_OPEN_TABS', {}, 5000);
-      if (listRes.ok && Array.isArray(listRes.tabs)) {
-        const matched = findMatchingTabInList(listRes.tabs, url, opts?.hint);
-        if (matched) {
-          const focused = await tryFocusListedTab(matched, listRes.tabs);
-          if (focused?.ok) return focused;
+    // Em extensões v2.4+, FOCUS_OR_OPEN_TAB já localiza abas existentes e cria só se necessário em 1 único roundtrip!
+    const currentVer = getCopilotVersion();
+    if (!currentVer || !isVersionAtLeast(currentVer, '2.4.0')) {
+      const existingPreCheck = await sendCopilotCommand('FOCUS_EXISTING_TAB', { url, hint: opts?.hint }, 4500);
+      if (existingPreCheck.ok) {
+        markExternalServiceOpened(existingPreCheck.url || url);
+        return existingPreCheck;
+      }
+      if (existingPreCheck.notFound) {
+        const listRes = await sendCopilotCommand('LIST_OPEN_TABS', {}, 4000);
+        if (listRes.ok && Array.isArray(listRes.tabs)) {
+          const matched = findMatchingTabInList(listRes.tabs, url, opts?.hint);
+          if (matched) {
+            const focused = await tryFocusListedTab(matched, listRes.tabs);
+            if (focused?.ok) return focused;
+          }
         }
       }
     }
 
-    // 1. Comando nativo FOCUS_OR_OPEN_TAB (v2.1 / v2.2 / v2.3 / v2.4) — procura e só cria se não existir
+    // Comando nativo direto FOCUS_OR_OPEN_TAB — procura e só cria se não existir (sem travar no carregamento quando waitForLoad=false)
     const focusRes = await sendCopilotCommand(
       'FOCUS_OR_OPEN_TAB',
-      { url, hint: opts?.hint, returnOnly: false, forceNewTab: false },
+      { url, hint: opts?.hint, returnOnly: false, forceNewTab: false, waitForLoad },
       10000
     );
     if (focusRes.ok) {
@@ -676,7 +680,7 @@ export async function copilotOpenTab(
     }
   }
 
-  const openRes = await sendCopilotCommand('OPEN_TAB', { url, forceNewTab: forceNew, returnOnly: false }, 11000);
+  const openRes = await sendCopilotCommand('OPEN_TAB', { url, forceNewTab: forceNew, returnOnly: false, waitForLoad }, 11000);
   if (openRes.ok) markExternalServiceOpened(openRes.url || url);
   return openRes;
 }
@@ -787,7 +791,7 @@ export async function copilotSmartAction(input: CopilotSmartActionInput): Promis
   let lastCtx: CopilotResult = { ok: false };
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) {
-      await new Promise((r) => window.setTimeout(r, 450));
+      await new Promise((r) => window.setTimeout(r, 200));
     }
     const ctx = await copilotCaptureScreenContext();
     lastCtx = ctx;

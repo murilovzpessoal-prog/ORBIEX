@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Orbiex Copilot — Visão IA & Controle de Tela",
   "short_name": "Orbiex Copilot",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Visão computacional, automação ultrarrápida e fluxo de vídeo no Google Flow: anexa imagens direto no editor, clica, cola prompts e alterna abas sem duplicar.",
   "permissions": [
     "tabs",

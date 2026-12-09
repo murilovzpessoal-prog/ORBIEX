@@ -22,6 +22,11 @@ import {
   runStartVideoWorkflow,
   runVideoPromptsInFlow,
 } from '../voiceVideoWorkflow';
+import {
+  computePcm16Rms,
+  createSpeechGateController,
+  VOICE_SILENCE_GATE_MS,
+} from '../voiceSpeechGate';
 
 /* ───────────────────────────────────────────────────────────────
    ORBIEX VOICE — Conversa por voz em TEMPO REAL (Gemini Live API)
@@ -156,7 +161,7 @@ const VOICE_TOOLS = [
       {
         name: 'open_destination',
         description:
-          'Abre uma aba interna da plataforma Orbiex OU abre pela primeira vez uma ferramenta externa (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar! (Quando o usuário pedir para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
+          'Abre uma aba interna da plataforma Orbiex OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -588,12 +593,15 @@ PERSONALIDADE E VOZ:
 
 COMO CONVERSAR (MUITO IMPORTANTE):
 - Ouça exatamente o que o usuário disse e responda AQUILO, de forma inteligente, como numa conversa real. Nunca use respostas prontas nem repita a mesma resposta; adapte cada fala ao contexto.
-- Respostas faladas curtas e naturais: normalmente 1 a 3 frases. Aprofunde só se o usuário pedir.
+- Respostas faladas ULTRA-CURTAS e naturais: normalmente 1 frase bem rápida (3 a 10 palavras após ações, ex.: "Flow e TikTok abertos."). Só aprofunde se o usuário pedir explicação. Nunca fale por cima do usuário ou enrole.
+- COMANDOS SEQUENCIAIS / MULTI-PÁGINAS (MUITO IMPORTANTE):
+  - Se o usuário pedir 2 ou mais páginas ou ações seguidas (ex.: "abre o Flow, abre o TikTok", "abre o Flow e depois abre o TikTok", "abre o TikTok e busca vestido"), chame TODAS as funções necessárias em sequência imediata (ex.: open_destination("flow") + open_destination("tiktok")) sem parar para narrar entre uma página e outra!
+  - Se o usuário falar um comando novo logo depois que uma função acabou de terminar, execute o novo comando IMEDIATAMENTE sem repetir confirmações do anterior.
 - Se não entender o áudio, peça com elegância para repetir.
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.5 (Modo Turbo Local + Anexo Direto no Google Flow + Visão Computacional + Localizador Inteligente de Abas) para você abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens dos produtos e clicar ou digitar dentro das interfaces (Google Flow, Kling AI, TikTok, Seller Center, etc.).
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.5.1 (Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow + Visão Computacional) para você abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens dos produtos e clicar ou digitar dentro das interfaces (Google Flow, Kling AI, TikTok, Seller Center, etc.).
   - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador" ou "não pode clicar em botões de outros sites". Você ENXERGA e EXECUTA usando suas funções, e seja ULTRA-RÁPIDO e DIRETO (1 a 2 frases curtas após agir)!
   - COMANDO AUTOPILOTO "GERAR VÍDEO" (PRIORIDADE MÁXIMA):
     1) Sempre que o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "quero gerar um vídeo" (mesmo sem dizer qual produto), NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
@@ -628,14 +636,14 @@ ESPECIALIDADE:
 ${recent ? `\nCONTEXTO DA CONVERSA ANTERIOR (use para manter a continuidade):\n${recent}` : ''}`;
 }
 
-/* AudioWorklet inline: captura o microfone, reamostra para 16 kHz e envia PCM16 em blocos de ~64 ms */
+/* AudioWorklet inline: captura o microfone, reamostra para 16 kHz e envia PCM16 em blocos de ~32 ms (baixa latência) */
 const CAPTURE_WORKLET = `
 class OrbiexCapture extends AudioWorkletProcessor {
   constructor() {
     super();
     this.ratio = sampleRate / 16000;
     this.pos = 0;
-    this.out = new Int16Array(1024);
+    this.out = new Int16Array(512);
     this.n = 0;
   }
   process(inputs) {
@@ -736,7 +744,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
   const nextTimeRef = useRef(0);
   const sourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
-  const dropAudioRef = useRef(false);
+  const speechGateRef = useRef(createSpeechGateController(VOICE_SILENCE_GATE_MS));
+  const silenceReleaseTimerRef = useRef<number | null>(null);
+  const [waitingSilence, setWaitingSilence] = useState(false);
 
   const userTextRef = useRef('');
   const lastHeardUtteranceRef = useRef('');
@@ -812,8 +822,16 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setPhase(p);
   }, []);
 
-  /* ───── reprodução da voz ───── */
+  /* ───── reprodução da voz com janela de 3s de silêncio ───── */
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceReleaseTimerRef.current !== null) {
+      window.clearTimeout(silenceReleaseTimerRef.current);
+      silenceReleaseTimerRef.current = null;
+    }
+  }, []);
+
   const flushPlayback = useCallback(() => {
+    clearSilenceTimer();
     sourcesRef.current.forEach((s) => {
       try {
         s.stop();
@@ -823,13 +841,16 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     });
     sourcesRef.current.clear();
     nextTimeRef.current = 0;
-  }, []);
+    speechGateRef.current.markAudioPlaybackActive(false);
+    speechGateRef.current.clearQueue();
+    setWaitingSilence(false);
+  }, [clearSilenceTimer]);
 
-  const enqueueAudio = useCallback(
+  const scheduleAudioChunk = useCallback(
     (b64: string) => {
       const ctx = outCtxRef.current;
       const input = outInputRef.current;
-      if (!ctx || !input || dropAudioRef.current) return;
+      if (!ctx || !input) return;
       const pcm = b64ToFloat32(b64);
       if (!pcm.length) return;
       const buffer = ctx.createBuffer(1, pcm.length, 24000);
@@ -837,17 +858,55 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(input);
-      const start = Math.max(ctx.currentTime + 0.03, nextTimeRef.current);
+      const start = Math.max(ctx.currentTime + 0.02, nextTimeRef.current);
       src.start(start);
       nextTimeRef.current = start + buffer.duration;
       sourcesRef.current.add(src);
+      speechGateRef.current.markAudioPlaybackActive(true);
+      setWaitingSilence(false);
       src.onended = () => {
         sourcesRef.current.delete(src);
-        if (sourcesRef.current.size === 0 && phaseRef.current === 'speaking') go('listening');
+        if (sourcesRef.current.size === 0) {
+          speechGateRef.current.markAudioPlaybackActive(false);
+          if (phaseRef.current === 'speaking') go('listening');
+        }
       };
       if (phaseRef.current !== 'paused') go('speaking');
     },
     [go],
+  );
+
+  const scheduleSilenceDrain = useCallback(
+    (delayMs: number) => {
+      clearSilenceTimer();
+      setWaitingSilence(true);
+      silenceReleaseTimerRef.current = window.setTimeout(() => {
+        silenceReleaseTimerRef.current = null;
+        const gate = speechGateRef.current;
+        const res = gate.drainReady(performance.now());
+        if (res.playNow.length > 0) {
+          for (const chunk of res.playNow) scheduleAudioChunk(chunk);
+        } else if (res.held && res.remainingWaitMs > 0) {
+          scheduleSilenceDrain(res.remainingWaitMs + 20);
+        } else {
+          setWaitingSilence(false);
+        }
+      }, Math.max(25, delayMs + 15));
+    },
+    [clearSilenceTimer, scheduleAudioChunk],
+  );
+
+  const enqueueAudio = useCallback(
+    (b64: string) => {
+      if (!outCtxRef.current || !outInputRef.current || mutedRef.current) return;
+      const res = speechGateRef.current.enqueueOrTakeReady(b64, performance.now());
+      if (res.playNow.length > 0) {
+        for (const chunk of res.playNow) scheduleAudioChunk(chunk);
+      } else if (res.held && res.remainingWaitMs > 0) {
+        scheduleSilenceDrain(res.remainingWaitMs);
+      }
+    },
+    [scheduleAudioChunk, scheduleSilenceDrain],
   );
 
   const commitTurn = useCallback(() => {
@@ -874,6 +933,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       }
     }
     flushPlayback();
+    speechGateRef.current.reset();
     workletRef.current?.disconnect();
     workletRef.current = null;
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -896,6 +956,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setAgentCaption('');
     userTextRef.current = '';
     agentTextRef.current = '';
+    speechGateRef.current.reset();
+    setWaitingSilence(false);
     go('connecting');
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -987,6 +1049,31 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN || mutedRef.current) return;
+
+        const now = performance.now();
+        const frameRms = computePcm16Rms(ev.data);
+        const gateRes = speechGateRef.current.onMicFrame(frameRms, now);
+        if (gateRes.speechDetected) {
+          lastUserVoiceRef.current = now;
+          if (gateRes.shouldInterruptPlayback) {
+            flushPlayback();
+            if (agentTextRef.current) commitTurn();
+            setAgentCaption('');
+            if (phaseRef.current !== 'paused') go('listening');
+          } else {
+            if (gateRes.shouldDiscardQueued) {
+              clearSilenceTimer();
+              setWaitingSilence(false);
+              agentTextRef.current = '';
+              setAgentCaption('');
+            }
+            const status = speechGateRef.current.getStatus(now);
+            if (status.waitingForSilence) {
+              scheduleSilenceDrain(status.remainingWaitMs);
+            }
+          }
+        }
+
         ws.send(
           JSON.stringify({
             realtimeInput: { audio: { data: bytesToB64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
@@ -1018,60 +1105,72 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       if (!token) continue;
 
       const model = models[attempt];
-      const ok = await new Promise<boolean>((resolve) => {
-        const ws = new WebSocket(`${WS_BASE}?access_token=${encodeURIComponent(token)}`);
-        let ready = false;
-        const timer = window.setTimeout(() => {
-          if (!ready) {
-            try {
-              ws.close();
-            } catch {
-              /* noop */
+      const sendSetupAndConnect = (useRealtimeInputConfig: boolean) =>
+        new Promise<{ connected: boolean; cleanSetup: boolean }>((resolve) => {
+          const ws = new WebSocket(`${WS_BASE}?access_token=${encodeURIComponent(token)}`);
+          let ready = false;
+          const timer = window.setTimeout(() => {
+            if (!ready) {
+              try {
+                ws.close();
+              } catch {
+                /* noop */
+              }
+              resolve({ connected: false, cleanSetup: false });
             }
-            resolve(false);
-          }
-        }, 9000);
+          }, 4800);
 
-        ws.onopen = () => {
-          ws.send(
-            JSON.stringify({
-              setup: {
-                model: `models/${model}`,
-                tools: VOICE_TOOLS,
-                generationConfig: {
-                  responseModalities: ['AUDIO'],
-                  temperature: 0.8,
-                  speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } } },
-                },
-                systemInstruction: { parts: [{ text: system }] },
-                inputAudioTranscription: {},
-                outputAudioTranscription: {},
+          ws.onopen = () => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const setupPayload: Record<string, any> = {
+              model: `models/${model}`,
+              tools: VOICE_TOOLS,
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                temperature: 0.75,
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ORBIEX_VOICE_NAME } } },
               },
-            }),
-          );
-        };
+              systemInstruction: { parts: [{ text: system }] },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+            };
+            if (useRealtimeInputConfig) {
+              setupPayload.realtimeInputConfig = {
+                activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
+                automaticActivityDetection: {
+                  disabled: false,
+                  startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+                  endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+                  prefixPaddingMs: 250,
+                  silenceDurationMs: 550,
+                },
+              };
+            }
+            ws.send(JSON.stringify({ setup: setupPayload }));
+          };
 
-        ws.onmessage = async (ev) => {
-          if (mySession !== sessionRef.current) return;
-          let msg: any; // eslint-disable-line @typescript-eslint/no-explicit-any
-          try {
-            const raw = typeof ev.data === 'string' ? ev.data : await (ev.data as Blob).text();
-            msg = JSON.parse(raw);
-          } catch {
-            return;
-          }
+          ws.onmessage = async (ev) => {
+            if (mySession !== sessionRef.current) return;
+            let msg: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+            try {
+              const raw = typeof ev.data === 'string' ? ev.data : await (ev.data as Blob).text();
+              msg = JSON.parse(raw);
+            } catch {
+              return;
+            }
 
-          if (msg.setupComplete && !ready) {
-            ready = true;
-            window.clearTimeout(timer);
-            wsRef.current = ws;
-            resolve(true);
-            go(mutedRef.current ? 'paused' : 'listening');
-            return;
-          }
+            if (msg.setupComplete && !ready) {
+              ready = true;
+              window.clearTimeout(timer);
+              wsRef.current = ws;
+              resolve({ connected: true, cleanSetup: true });
+              go(mutedRef.current ? 'paused' : 'listening');
+              return;
+            }
 
-          // Execução em tempo real de comandos de voz — na própria Orbiex OU no site externo (extensão)
-          if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+            // Execução em tempo real de comandos de voz — na própria Orbiex OU no site externo (extensão)
+            if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+              speechGateRef.current.onNewToolTurn();
             let extChecked: boolean | null = null;
             const hasExtension = async () => {
               if (extChecked === null) extChecked = isCopilotInstalled() || (await pingCopilot());
@@ -1190,7 +1289,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     continue;
                   }
                   if (prevExternalClick) {
-                    await new Promise((r) => window.setTimeout(r, 380));
+                    await new Promise((r) => window.setTimeout(r, 180));
                   }
                   const res = await copilotSmartAction({ actionType: 'click', target: btnName, spatialHint, userInstruction });
                   prevExternalClick = res.ok;
@@ -1277,7 +1376,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
                   if (prevExternalClick) {
                     // Aguarda rapidamente o workspace do Google Flow / Kling responder após o clique anterior
-                    await new Promise((r) => window.setTimeout(r, 450));
+                    await new Promise((r) => window.setTimeout(r, 200));
                     prevExternalClick = false;
                   }
                   const res = await copilotSmartAction({
@@ -1537,7 +1636,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     setCompact(true);
                     setActionBanner({ label: `Abrindo ${dest.label}...`, openedAuto: true });
                     window.setTimeout(() => setActionBanner(null), 2000);
-                    await new Promise((r) => window.setTimeout(r, 120));
+                    await new Promise((r) => window.setTimeout(r, 40));
                     reply(
                       `Aba "${dest.label}" aberta na Orbiex. A conversa por voz continua ativa e pronta para clicar, copiar ou digitar (surface "orbiex").`
                     );
@@ -1568,6 +1667,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       forceNewTab: forceNew,
                       returnOnly: wantReturn,
                       hint: dest.label,
+                      waitForLoad: false,
                     });
                     window.setTimeout(() => setActionBanner(null), 3000);
                     if (extOpen.ok) {
@@ -1651,20 +1751,38 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           if (!sc) return;
 
           if (sc.interrupted) {
-            // usuário falou por cima: corta a fala na hora
+            // usuário falou por cima: corta a fala na hora e reseta a fila
+            speechGateRef.current.onServerInterrupted();
             flushPlayback();
-            dropAudioRef.current = false;
             if (agentTextRef.current) commitTurn();
+            setAgentCaption('');
             go('listening');
           }
 
           if (sc.inputTranscription?.text) {
+            const nowTs = performance.now();
+            const trGate = speechGateRef.current.onServerInputTranscription(nowTs);
+            if (trGate.shouldInterruptPlayback) {
+              flushPlayback();
+              if (agentTextRef.current) commitTurn();
+              setAgentCaption('');
+              go('listening');
+            } else {
+              if (trGate.shouldDiscardQueued) {
+                clearSilenceTimer();
+                setWaitingSilence(false);
+                agentTextRef.current = '';
+                setAgentCaption('');
+              }
+              const st = speechGateRef.current.getStatus(nowTs);
+              if (st.waitingForSilence) scheduleSilenceDrain(st.remainingWaitMs);
+            }
             if (agentTextRef.current && !userTextRef.current) commitTurn();
             userTextRef.current += sc.inputTranscription.text;
             lastHeardUtteranceRef.current = userTextRef.current.trim();
             setUserCaption(lastHeardUtteranceRef.current);
             setAgentCaption('');
-            lastUserVoiceRef.current = performance.now();
+            lastUserVoiceRef.current = nowTs;
           }
 
           const parts = sc.modelTurn?.parts || [];
@@ -1678,8 +1796,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
 
           if (sc.turnComplete) {
-            dropAudioRef.current = false;
+            speechGateRef.current.onServerTurnComplete();
             commitTurn();
+            const st = speechGateRef.current.getStatus(performance.now());
+            if (st.waitingForSilence) {
+              scheduleSilenceDrain(st.remainingWaitMs);
+            }
             if (pendingExternalRedirectRef.current) {
               const targetUrl = pendingExternalRedirectRef.current;
               const waitAudioMs = Math.max(
@@ -1697,32 +1819,49 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
         };
 
-        ws.onerror = () => {
-          if (!ready) {
+          ws.onerror = () => {
+            if (!ready) {
+              window.clearTimeout(timer);
+              resolve({ connected: false, cleanSetup: false });
+            }
+          };
+          ws.onclose = () => {
             window.clearTimeout(timer);
-            resolve(false);
-          }
-        };
-        ws.onclose = () => {
-          window.clearTimeout(timer);
-          if (!ready) return resolve(false);
-          if (mySession === sessionRef.current && openRef.current) {
-            commitTurn();
-            wsRef.current = null;
-            setErrorMsg('A sessão de voz foi encerrada. Toque na esfera para reconectar.');
-            go('error');
-          }
-        };
-      });
+            if (!ready) return resolve({ connected: false, cleanSetup: false });
+            if (mySession === sessionRef.current && openRef.current) {
+              commitTurn();
+              wsRef.current = null;
+              setErrorMsg('A sessão de voz foi encerrada. Toque na esfera para reconectar.');
+              go('error');
+            }
+          };
+        });
 
-      if (ok) return;
+      const firstTry = await sendSetupAndConnect(true);
+      if (firstTry.connected) return;
+      if (mySession !== sessionRef.current) return;
+
+      // Fallback de compatibilidade se o modelo rejeitar realtimeInputConfig (token é uses: 1, pede outro na próxima)
+      if (attempt === models.length - 1) {
+        try {
+          const r2 = await fetch('/api/voice-token', { method: 'POST' });
+          const d2 = await r2.json();
+          if (d2.token) {
+            token = d2.token;
+            const retryBare = await sendSetupAndConnect(false);
+            if (retryBare.connected) return;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
 
     if (mySession === sessionRef.current) {
       setErrorMsg('Não foi possível conectar ao núcleo de voz agora. Toque na esfera para tentar novamente.');
       go('error');
     }
-  }, [aiFx, commitTurn, enqueueAudio, flushPlayback, go, resolveSurface, userName]);
+  }, [aiFx, clearSilenceTimer, commitTurn, enqueueAudio, flushPlayback, go, resolveSurface, scheduleSilenceDrain, userName]);
 
   /* ───── abrir / fechar ───── */
   useEffect(() => {
@@ -1889,9 +2028,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       teardown();
       connect();
     } else if (p === 'speaking') {
-      // interrompe a fala atual; descarta o resto desta resposta
+      // interrompe a fala atual e descarta o resto desta resposta
+      speechGateRef.current.onServerInterrupted();
       flushPlayback();
-      dropAudioRef.current = true;
       commitTurn();
       go('listening');
     } else if (p === 'paused') {
@@ -1907,6 +2046,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       go(sourcesRef.current.size ? 'speaking' : 'listening');
     } else {
       mutedRef.current = true;
+      clearSilenceTimer();
+      speechGateRef.current.clearQueue();
+      setWaitingSilence(false);
       go('paused');
     }
   };
@@ -1914,12 +2056,14 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   if (!open) return null;
 
   const hint =
-    phase === 'listening'
-      ? 'Fale naturalmente. Você pode interromper a qualquer momento. Peça para abrir qualquer aba: a voz continua ativa.'
+    waitingSilence
+      ? 'Executado — aguardando 3s de silêncio para responder (pode continuar falando)...'
+      : phase === 'listening'
+      ? 'Fale naturalmente. Respondo após 3s de silêncio para nunca cortar sua voz.'
       : phase === 'speaking'
       ? 'Fale por cima ou toque na esfera para interromper.'
       : phase === 'thinking'
-      ? 'Analisando...'
+      ? 'Executando...'
       : phase === 'paused'
       ? 'Toque no microfone para continuar.'
       : phase === 'connecting'

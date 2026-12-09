@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V25__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V251__) return;
+  window.__ORBIEX_COPILOT_AGENT_V251__ = true;
   window.__ORBIEX_COPILOT_AGENT_V25__ = true;
   window.__ORBIEX_COPILOT_AGENT_V2__ = true;
 
@@ -539,7 +540,7 @@
     if (actionType === 'click') {
       const { label } = extractRichLabel(targetEl);
       highlightElement(targetEl, `Clicou: ${label.slice(0, 26)}`);
-      await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 10));
       simulateRealClick(targetEl, px, py);
       return { ok: true, clickedLabel: label, message: `Clicado em "${label}" com sucesso.` };
     }
@@ -565,7 +566,7 @@
 
       // 1. Clica no alvo primeiro (se for um botão/container de chat retrátil no canto inferior direito, ele abre!)
       simulateRealClick(targetEl, px, py);
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 75));
 
       const resolveNewlyOpenedOrFocused = () => {
         if (isEditableElement(targetEl) && isVisible(targetEl)) return targetEl;
@@ -579,8 +580,8 @@
 
       let editableEl = resolveNewlyOpenedOrFocused();
       if (!editableEl) {
-        // Aguarda mais 140ms caso o painel/gaveta do chat tenha animação de abertura
-        await new Promise((r) => setTimeout(r, 140));
+        // Aguarda mais 90ms caso o painel/gaveta do chat tenha animação de abertura
+        await new Promise((r) => setTimeout(r, 90));
         editableEl = resolveNewlyOpenedOrFocused();
       }
 
@@ -600,11 +601,11 @@
       }
 
       highlightElement(editableEl, `Digitando: "${String(textToType).slice(0, 22)}"`);
-      await new Promise((r) => setTimeout(r, 35));
+      await new Promise((r) => setTimeout(r, 15));
       setInputValueReal(editableEl, String(textToType));
 
       if (submitUid && uidMap.get(Number(submitUid)) && isVisible(uidMap.get(Number(submitUid)))) {
-        await new Promise((r) => setTimeout(r, 90));
+        await new Promise((r) => setTimeout(r, 40));
         const subEl = uidMap.get(Number(submitUid));
         highlightElement(subEl, 'Enviando...');
         simulateRealClick(subEl);
@@ -612,7 +613,7 @@
       }
 
       if (pressEnter) {
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 30));
         simulateEnterKey(editableEl);
         return { ok: true, message: `Texto "${textToType}" digitado e Enter pressionado.` };
       }
@@ -793,7 +794,7 @@
         return { ok: false, tryVision: true, reason: match ? 'low_confidence' : 'not_found' };
       }
       highlightElement(match.el, `Rápido: ${match.label.slice(0, 24)}`);
-      await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 10));
       simulateRealClick(match.el);
       return {
         ok: true,
@@ -817,13 +818,13 @@
 
       highlightElement(match.el, `Colando rápido...`);
       simulateRealClick(match.el);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 15));
       setInputValueReal(match.el, String(textToType));
 
       let submitted = false;
       let clickedLabel = '';
       if (clickAfter) {
-        await new Promise((r) => setTimeout(r, 45));
+        await new Promise((r) => setTimeout(r, 20));
         const sub = findSubmitButtonNearEditable(match.el, clickAfter, spatialHint);
         if (sub) {
           highlightElement(sub.el, 'Enviando...');
@@ -832,7 +833,7 @@
           clickedLabel = sub.label;
         }
       } else if (pressEnter) {
-        await new Promise((r) => setTimeout(r, 40));
+        await new Promise((r) => setTimeout(r, 15));
         simulateEnterKey(match.el);
         submitted = true;
       }

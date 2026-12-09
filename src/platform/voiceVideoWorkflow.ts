@@ -406,6 +406,7 @@ async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; n
     forceNewTab: false,
     returnOnly: false,
     hint: 'Google Flow',
+    waitForLoad: true,
   });
   if (!openRes.ok) {
     return {
@@ -423,7 +424,7 @@ async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; n
       userInstruction: 'Clicar em Novo projeto no Google Flow para abrir o editor',
     });
     if (clickProj.ok) {
-      await new Promise((r) => setTimeout(r, 650));
+      await new Promise((r) => setTimeout(r, 380));
     }
   }
 

@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.5.0';
+const EXT_VERSION = '2.5.1';
 
 function isOrbiexUrl(url = '') {
   return /https?:\/\/([a-z0-9-]+\.)?orbiex\.io/i.test(url) || /http:\/\/localhost:/i.test(url);
@@ -232,7 +232,7 @@ function waitForTabComplete(tabId, timeoutMs = 10000) {
     const listener = (updatedId, info) => {
       if (updatedId === tabId && info.status === 'complete') {
         clearTimeout(timer);
-        setTimeout(finish, 150);
+        setTimeout(finish, 60);
       }
     };
     chrome.tabs.onUpdated.addListener(listener);
@@ -240,7 +240,7 @@ function waitForTabComplete(tabId, timeoutMs = 10000) {
       if (chrome.runtime.lastError || !tab) return;
       if (tab.status === 'complete') {
         clearTimeout(timer);
-        setTimeout(finish, 90);
+        setTimeout(finish, 30);
       }
     });
   });
@@ -260,7 +260,7 @@ async function focusTabAndWindow(tab) {
       }
     }
     await chrome.tabs.update(tab.id, { active: true });
-    await new Promise((r) => setTimeout(r, 45));
+    await new Promise((r) => setTimeout(r, 20));
     return true;
   } catch {
     return false;
@@ -412,7 +412,7 @@ async function sendToTabWithAutoInject(tabId, message) {
       target: { tabId },
       files: ['copilot-agent.js'],
     });
-    await new Promise((r) => setTimeout(r, 75));
+    await new Promise((r) => setTimeout(r, 45));
     return await chrome.tabs.sendMessage(tabId, message);
   }
 }
@@ -551,6 +551,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const hint = String(payload.hint || '').trim();
       const forceNewTab = Boolean(payload.forceNewTab);
       const returnOnly = Boolean(payload.returnOnly);
+      const waitForLoad = Boolean(payload.waitForLoad);
 
       if (!forceNewTab) {
         const existing = await findExistingServiceTab(url, hint);
@@ -582,10 +583,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tab = await chrome.tabs.create({ url, active: true });
       if (tab?.id) {
         lastControlledTabId = tab.id;
-        const svc = getServiceKey(url);
+        const svc = getKnownServiceKey(url) || getServiceKey(url);
         if (svc) serviceTabMap[svc] = tab.id;
         await saveState();
-        await waitForTabComplete(tab.id, 9000);
+        if (waitForLoad) {
+          await waitForTabComplete(tab.id, 7500);
+        } else {
+          await new Promise((r) => setTimeout(r, 60));
+        }
         try {
           const updated = await chrome.tabs.get(tab.id);
           if (updated) await recordTab(updated, true);
@@ -644,7 +649,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       let screenshot = null;
       try {
-        await new Promise((r) => setTimeout(r, 35));
+        await new Promise((r) => setTimeout(r, 25));
         screenshot = await chrome.tabs.captureVisibleTab(tab.windowId, {
           format: 'jpeg',
           quality: 60,

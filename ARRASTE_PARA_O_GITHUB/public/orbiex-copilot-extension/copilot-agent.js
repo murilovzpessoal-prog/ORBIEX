@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V262__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V263__) return;
+  window.__ORBIEX_COPILOT_AGENT_V263__ = true;
   window.__ORBIEX_COPILOT_AGENT_V262__ = true;
   window.__ORBIEX_COPILOT_AGENT_V261__ = true;
   window.__ORBIEX_COPILOT_AGENT_V26__ = true;
@@ -685,7 +686,10 @@
     const all = collectElements(document);
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
+    const hintNorm = norm(targetHint || 'prompt');
     const hints = expandSynonyms(targetHint || 'prompt');
+    const wantsPromptOrChat = !spatialHint && /\b(prompt|flow|chat|video|mensagem|imagem)\b/.test(hintNorm);
+    const wantsSearchOrTitle = /\b(pesquis|search|busca|filtr|titulo|title|nome do projeto)\b/.test(hintNorm);
 
     const inputs = all.filter((el) => isEditableElement(el) && isVisible(el));
     if (!inputs.length) return null;
@@ -695,7 +699,13 @@
 
     for (const el of inputs) {
       const { label, context } = extractRichLabel(el);
-      const meta = norm(`${label} ${context}`);
+      const meta = norm(`${label} ${context} ${el.getAttribute('type') || ''}`);
+      if (wantsPromptOrChat && !wantsSearchOrTitle) {
+        const tp = (el.getAttribute('type') || '').toLowerCase();
+        if (tp === 'search' || /\b(pesquisar|search|buscar|filtrar|filter|nome do projeto|project title)\b/.test(meta)) {
+          continue;
+        }
+      }
       const r = el.getBoundingClientRect();
       const xPct = ((r.left + r.width / 2) / vw) * 100;
       const yPct = ((r.top + r.height / 2) / vh) * 100;
@@ -705,11 +715,14 @@
       for (const h of hints) {
         if (meta.includes(h)) sc += 32;
       }
-      if (/prompt|descrev|escrev|create|generat|imagine|digite|message|ask/.test(meta)) {
+      if (/prompt|descrev|escrev|create|generat|imagine|digite|message|ask|chat/.test(meta)) {
         sc += 28;
       }
+      if (wantsPromptOrChat && yPct >= 48) {
+        sc += 48;
+      }
       if ((el.tagName || '').toLowerCase() === 'textarea' || el.isContentEditable) {
-        sc += 12;
+        sc += 14;
       }
       sc += Math.min(18, (r.width * r.height) / 5500);
 
@@ -932,7 +945,10 @@
         inComposer &&
         isVisible(el) &&
         ((el.getAttribute('role') || '').toLowerCase() === 'progressbar' ||
-          el.getAttribute('aria-busy') === 'true')
+          el.getAttribute('aria-busy') === 'true' ||
+          /url\(['"]?(blob:|data:|https:\/\/[^)]*(googleusercontent|storage\.googleapis))/i.test(
+            String(el.style?.backgroundImage || window.getComputedStyle(el)?.backgroundImage || '')
+          ))
       ) {
         count++;
       }
@@ -994,12 +1010,13 @@
   function findBestSingleFileInput(fileInputs, editable) {
     if (!fileInputs.length) return null;
     if (!editable) return fileInputs.length === 1 ? fileInputs[0] : null;
-    const editableAncestors = getDeepAncestors(editable, 6);
+    // Escopo estrito (profundidade <= 3): somente input[type="file"] realmente dentro da barra do chat, NUNCA em drawers/topo da página
+    const editableAncestors = getDeepAncestors(editable, 3);
     const depthMap = new Map(editableAncestors.map((p, idx) => [p, idx]));
     let best = null;
     let bestDepth = 999;
     for (const inputEl of fileInputs) {
-      const inpAncs = getDeepAncestors(inputEl, 6);
+      const inpAncs = getDeepAncestors(inputEl, 3);
       for (const p of inpAncs) {
         if (depthMap.has(p)) {
           const d = depthMap.get(p);
@@ -1096,42 +1113,53 @@
 
       const bestInput = findBestSingleFileInput(fileInputs, editable);
 
-      // Caminho 1 (Preferencial & Único): 1 único <input type="file"> dentro do compositor — NUNCA dispara loop em vários inputs nem acumula Drop/Paste depois!
+      // Caminho 1 (input[type="file"] dentro do próprio chat): só encerra aqui se a UI do chat realmente confirmar subida!
       if (bestInput) {
         try {
           assignFilesToInput(bestInput, file);
-          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1600);
-          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1250);
           if (increased) {
-            if (editable) highlightElement(editable, '1 imagem anexada no Flow!');
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            if (editable) highlightElement(editable, '1 imagem anexada no chat do Flow!');
             else flashHudStatus('1 imagem anexada no Flow!');
-          } else {
-            if (editable) highlightElement(editable, 'Imagem enviada ao Flow!');
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'file_input',
+              fileName: file.name,
+              message: 'Imagem anexada 1 única vez no chat do Google Flow.',
+            };
           }
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: increased,
-            method: 'file_input',
-            fileName: file.name,
-            message: increased
-              ? 'Imagem anexada 1 única vez diretamente no Google Flow.'
-              : 'Imagem enviada 1 única vez para o campo do Google Flow.',
-          };
+          try {
+            bestInput.value = '';
+          } catch {
+            /* ignore */
+          }
         } catch {
-          /* Só tenta o próximo método único se assignFilesToInput lançar exceção */
+          /* segue para Drop no chat */
         }
       }
 
-      // Caminho 2 (Único): 1 único Drag & Drop (bubbles: true propaga pelos ancestrais — PROIBIDO disparar em 6 ancestrais!)
+      // Caminho 2 (Drag & Drop direto NO CHAT do Google Flow — 1 único elemento, NUNCA em button/dropdown e NUNCA loop em ancestrais!)
       const scopedList = composerRoot ? collectElements(composerRoot) : all;
-      const explicitDropZone = scopedList.find((el) =>
-        /drop/i.test(`${el.getAttribute?.('data-testid') || ''} ${el.className || ''}`)
-      );
-      const dropTarget = explicitDropZone || editable || document.querySelector('main') || document.body;
+      const explicitDropZone = scopedList.find((el) => {
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'button' || isClickable(el)) return false;
+        const meta = `${el.getAttribute?.('data-testid') || ''} ${el.className || ''}`;
+        if (/dropdown|backdrop/i.test(meta)) return false;
+        return /\b(drop[-_]?zone|drop[-_]?area|drop[-_]?target|file[-_]?drop|dropzone|droparea)\b/i.test(meta);
+      });
+      const dropTarget = editable || explicitDropZone || document.querySelector('main') || document.body;
 
+      let didDrop = false;
       if (dropTarget) {
         try {
+          if (editable) {
+            simulateRealClick(editable);
+            if (typeof editable.focus === 'function') editable.focus();
+            await new Promise((r) => setTimeout(r, 30));
+          }
           const dtDrop = new DataTransfer();
           dtDrop.items.add(file);
           for (const evType of ['dragenter', 'dragover', 'drop']) {
@@ -1144,29 +1172,32 @@
               })
             );
           }
-          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1600);
-          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
-          highlightElement(editable || dropTarget, increased ? '1 imagem solta no Flow!' : 'Imagem enviada ao Flow!');
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: increased,
-            method: 'drop',
-            fileName: file.name,
-            message: increased
-              ? 'Imagem entregue 1 única vez diretamente no Google Flow.'
-              : 'Imagem entregue 1 única vez ao editor do Google Flow.',
-          };
+          didDrop = true;
+          const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1300);
+          if (increased) {
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            highlightElement(editable || dropTarget, '1 imagem solta no chat do Flow!');
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'drop',
+              fileName: file.name,
+              message: 'Imagem enviada 1 única vez dentro do chat do Google Flow.',
+            };
+          }
         } catch {
-          /* Só tenta Paste se DragEvent falhar/lançar exceção */
+          /* segue para Paste no chat */
         }
       }
 
-      // Caminho 3 (Fallback final se Drop não estiver disponível)
+      // Caminho 3 (Paste direto no campo de chat focado — só roda se input e drop não tiverem gerado sinal na tela)
+      let didPaste = false;
       if (editable) {
         try {
           simulateRealClick(editable);
-          await new Promise((r) => setTimeout(r, 25));
+          if (typeof editable.focus === 'function') editable.focus();
+          await new Promise((r) => setTimeout(r, 30));
           const dtPaste = new DataTransfer();
           dtPaste.items.add(file);
           editable.dispatchEvent(
@@ -1177,29 +1208,52 @@
               clipboardData: dtPaste,
             })
           );
+          didPaste = true;
           const increased = await waitForAttachmentIncrease(beforeCount, composerRoot, 1200);
-          rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
-          highlightElement(editable, 'Imagem colada no Flow!');
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: increased,
-            method: 'paste',
-            fileName: file.name,
-            message: 'Imagem colada 1 única vez no editor do Google Flow.',
-          };
+          if (increased) {
+            rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+            highlightElement(editable, '1 imagem colada no chat do Flow!');
+            return {
+              ok: true,
+              attached: true,
+              previewDetected: true,
+              method: 'paste',
+              fileName: file.name,
+              message: 'Imagem colada 1 única vez no chat do Google Flow.',
+            };
+          }
         } catch {
           /* segue */
         }
       }
 
+      let copiedToClipboard = false;
+      try {
+        if (document.hasFocus?.() && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+          const pngPrep = await normalizeBlobToFlowCompatible(file, file.name, file.type);
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPrep.blob })]);
+          copiedToClipboard = true;
+        }
+      } catch {
+        copiedToClipboard = false;
+      }
+
+      if (didDrop || didPaste) {
+        rootEl?.setAttribute?.('data-orbiex-last-attach', `${Date.now()}::${attachSig}`);
+      }
+
       return {
-        ok: false,
+        ok: Boolean(editable || bestInput),
         attached: false,
         previewDetected: false,
-        method: 'none',
+        copiedToClipboard,
+        method: didPaste ? 'paste_unconfirmed' : didDrop ? 'drop_unconfirmed' : 'none',
         fileName: file.name,
-        error: 'O editor de projeto do Google Flow ainda não está aberto ou pronto para receber a imagem.',
+        message: !editable
+          ? 'Abra o Novo projeto no Google Flow para ativar o chat antes de enviar a imagem.'
+          : copiedToClipboard
+          ? 'Tentei soltar no chat do Flow e deixei a imagem copiada — se a miniatura não aparecer no chat, clique no campo e aperte Cmd+V / Ctrl+V (ou selecione Frames/Ingredientes no Flow).'
+          : 'Tentei enviar a imagem para o chat do Flow, mas o editor não confirmou a miniatura na tela. Confira se o Flow está em Frames/Ingredientes.',
       };
     } finally {
       rootEl?.removeAttribute?.('data-orbiex-attach-inflight');

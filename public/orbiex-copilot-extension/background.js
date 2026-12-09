@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.2';
+const EXT_VERSION = '2.6.3';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 let attachInFlightPromise = null;
 let lastBgAttachKey = '';

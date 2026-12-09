@@ -1,8 +1,8 @@
 /**
- * Orbiex Copilot v2.4 — Background Service Worker
+ * Orbiex Copilot v2.5 — Background Service Worker
  * - Busca GLOBAL em todas as janelas e abas por URL, domínio canonical (incluindo flow.google.com!), título da aba e tabId
  * - FOCUS_EXISTING_TAB, FOCUS_TAB_BY_ID e returnOnly NUNCA criam aba nova (zero duplicação de Google Flow / Kling / TikTok)
- * - Persiste orbiexTabId, lastControlledTabId e mapa por ferramenta em chrome.storage.local
+ * - Modo Turbo Local (FAST_LOCAL_ACTION) + Fetch/Injeção direta de imagem sem CORS (FETCH_AND_ATTACH_IMAGE)
  */
 
 let orbiexTabId = null;
@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.4.0';
+const EXT_VERSION = '2.5.0';
 
 function isOrbiexUrl(url = '') {
   return /https?:\/\/([a-z0-9-]+\.)?orbiex\.io/i.test(url) || /http:\/\/localhost:/i.test(url);
@@ -232,7 +232,7 @@ function waitForTabComplete(tabId, timeoutMs = 10000) {
     const listener = (updatedId, info) => {
       if (updatedId === tabId && info.status === 'complete') {
         clearTimeout(timer);
-        setTimeout(finish, 450);
+        setTimeout(finish, 150);
       }
     };
     chrome.tabs.onUpdated.addListener(listener);
@@ -240,7 +240,7 @@ function waitForTabComplete(tabId, timeoutMs = 10000) {
       if (chrome.runtime.lastError || !tab) return;
       if (tab.status === 'complete') {
         clearTimeout(timer);
-        setTimeout(finish, 250);
+        setTimeout(finish, 90);
       }
     });
   });
@@ -260,7 +260,7 @@ async function focusTabAndWindow(tab) {
       }
     }
     await chrome.tabs.update(tab.id, { active: true });
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 45));
     return true;
   } catch {
     return false;
@@ -412,9 +412,19 @@ async function sendToTabWithAutoInject(tabId, message) {
       target: { tabId },
       files: ['copilot-agent.js'],
     });
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 75));
     return await chrome.tabs.sendMessage(tabId, message);
   }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -634,10 +644,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       let screenshot = null;
       try {
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 35));
         screenshot = await chrome.tabs.captureVisibleTab(tab.windowId, {
           format: 'jpeg',
-          quality: 62,
+          quality: 60,
         });
       } catch {
         screenshot = null;
@@ -654,6 +664,70 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         elements: scanRes?.elements || [],
         viewport: scanRes?.viewport || null,
       };
+    }
+
+    if (type === 'FAST_LOCAL_ACTION') {
+      const tab = await resolveTargetTab();
+      if (!tab || !tab.id) {
+        return { ok: false, version: EXT_VERSION, tryVision: false, error: 'Nenhuma aba externa aberta.' };
+      }
+      if (!/^https?:\/\//i.test(tab.url || '')) {
+        return { ok: false, version: EXT_VERSION, tryVision: false, error: 'Aba interna do navegador não permite automação.' };
+      }
+      if (tab.status !== 'complete') {
+        await waitForTabComplete(tab.id, 4500);
+      }
+      const res = await sendToTabWithAutoInject(tab.id, {
+        type: 'ORBIEX_FAST_ACTION',
+        payload,
+      });
+      return res ? { ...res, version: EXT_VERSION } : { ok: false, tryVision: true, version: EXT_VERSION };
+    }
+
+    if (type === 'FETCH_AND_ATTACH_IMAGE') {
+      const tab = await resolveTargetTab();
+      if (!tab || !tab.id) {
+        return { ok: false, version: EXT_VERSION, error: 'Nenhuma aba externa aberta para receber a imagem.' };
+      }
+      if (!/^https?:\/\//i.test(tab.url || '')) {
+        return { ok: false, version: EXT_VERSION, error: 'Aba interna do navegador não permite anexo de imagem.' };
+      }
+      if (tab.status !== 'complete') {
+        await waitForTabComplete(tab.id, 5500);
+      }
+
+      let base64Data = '';
+      let mimeType = String(payload.mimeType || 'image/jpeg');
+      const dataUrl = String(payload.dataUrl || '');
+      const imageUrl = String(payload.imageUrl || '');
+
+      if (dataUrl.startsWith('data:') && dataUrl.includes('base64,')) {
+        const [hdr, b64] = dataUrl.split(';base64,');
+        mimeType = hdr.replace('data:', '') || mimeType;
+        base64Data = b64 || '';
+      } else if (/^https?:\/\//i.test(imageUrl)) {
+        const imgResp = await fetch(imageUrl);
+        if (!imgResp.ok) {
+          return { ok: false, version: EXT_VERSION, error: `Falha ao baixar imagem (${imgResp.status}).` };
+        }
+        const ct = imgResp.headers.get('content-type');
+        if (ct && ct.includes('image/')) mimeType = ct.split(';')[0].trim();
+        const buf = await imgResp.arrayBuffer();
+        base64Data = arrayBufferToBase64(buf);
+      } else {
+        return { ok: false, version: EXT_VERSION, error: 'URL ou dados da imagem inválidos.' };
+      }
+
+      const attachRes = await sendToTabWithAutoInject(tab.id, {
+        type: 'ORBIEX_ATTACH_IMAGE',
+        payload: {
+          base64Data,
+          mimeType,
+          fileName: payload.fileName || 'orbiex-produto.jpg',
+          promptFieldHint: payload.promptFieldHint || 'prompt',
+        },
+      });
+      return attachRes ? { ...attachRes, version: EXT_VERSION } : { ok: false, version: EXT_VERSION, error: 'Sem resposta ao anexar imagem.' };
     }
 
     if (type === 'EXECUTE_GROUNDED') {

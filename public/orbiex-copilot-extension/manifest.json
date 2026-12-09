@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Orbiex Copilot — Visão IA & Controle de Tela",
   "short_name": "Orbiex Copilot",
-  "version": "2.4.0",
-  "description": "Visão computacional e controle espacial por voz: enxerga a tela do Google Flow, TikTok e Kling AI para clicar, copiar, colar e navegar sem duplicar abas.",
+  "version": "2.5.0",
+  "description": "Visão computacional, automação ultrarrápida e fluxo de vídeo no Google Flow: anexa imagens direto no editor, clica, cola prompts e alterna abas sem duplicar.",
   "permissions": [
     "tabs",
     "activeTab",
@@ -19,7 +19,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Orbiex Copilot v2.4 (Visão IA)",
+    "default_title": "Orbiex Copilot v2.5 (Turbo + Visão IA)",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icon16.png",

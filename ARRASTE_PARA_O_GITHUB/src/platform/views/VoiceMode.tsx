@@ -17,6 +17,11 @@ import { describeOrbiexScreen, orbiexSmartAction, scrollOrbiex } from '../orbiex
 import { openCopilotInstallModal } from '../PermissionsOnboardingModal';
 import { getAgentClipboard, setAgentClipboard } from '../clipboard';
 import { downloadOrOpenWorkflowImages } from '../voiceMediaHelper';
+import {
+  listProductsOrPromptsForVoice,
+  runStartVideoWorkflow,
+  runVideoPromptsInFlow,
+} from '../voiceVideoWorkflow';
 
 /* ───────────────────────────────────────────────────────────────
    ORBIEX VOICE — Conversa por voz em TEMPO REAL (Gemini Live API)
@@ -54,6 +59,80 @@ interface ActionBannerState {
 const VOICE_TOOLS = [
   {
     functionDeclarations: [
+      {
+        name: 'start_video_workflow',
+        description:
+          'COMANDO AUTOPILOTO "GERAR VÍDEO": chame IMEDIATAMENTE quando o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo" ou "quero fazer um vídeo de produto". Seleciona automaticamente o produto mais recente ou o melhor do catálogo, abre/foca o Google Flow (sem duplicar aba), entra em Novo projeto se necessário, entrega a foto do produto direto no editor do Flow e prepara a conversa para perguntar qual formato (POV, Animações, Trocas, Cabide...) e quais prompts usar.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            productPreference: {
+              type: 'STRING',
+              description:
+                'Opcional: "auto" (mais recente/campeão), "melhor" (maior score) ou o nome do produto caso o usuário tenha especificado.',
+            },
+            formatHint: {
+              type: 'STRING',
+              description: 'Formato citado na mesma frase, se houver (ex.: "POV", "Trocas", "Animações", "Cabide").',
+            },
+            promptRefs: {
+              type: 'STRING',
+              description: 'Números ou nomes de prompt citados na mesma frase, se houver (ex.: "1", "1 e 2").',
+            },
+          },
+        },
+      },
+      {
+        name: 'run_video_prompts_in_flow',
+        description:
+          'SEGUNDA ETAPA DO "GERAR VÍDEO": executa automaticamente os prompts escolhidos pelo usuário no Google Flow (cola o prompt completo da Biblioteca no formato escolhido, anexa/mantém a imagem do produto junto e já envia/gera em sequência para 1 ou vários prompts). Use SEMPRE que o usuário responder o formato/prompt (ex.: "formato POV, usa o prompt 1", "manda os prompts 1 e 2 com a imagem").',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            format: {
+              type: 'STRING',
+              description:
+                'Formato/categoria da Biblioteca escolhido (ex.: "POV", "Animações", "Trocas", "Cabide", "Boomerang", "Mirror No Face", "No Face").',
+            },
+            promptRefs: {
+              type: 'STRING',
+              description:
+                'Número(s) ou título(s) dos prompts da Biblioteca para usar e enviar em sequência (ex.: "1", "prompt 1", "1 e 2", "primeiro").',
+            },
+            productPreference: {
+              type: 'STRING',
+              description: 'Opcional: troque para outro produto específico se o usuário pediu.',
+            },
+            attachImage: {
+              type: 'BOOLEAN',
+              description: 'true por padrão para enviar junto com a imagem do produto no Flow.',
+            },
+            sendNow: {
+              type: 'BOOLEAN',
+              description: 'true por padrão para já enviar/gerar automaticamente após colar cada prompt.',
+            },
+          },
+        },
+      },
+      {
+        name: 'list_products_or_prompts',
+        description:
+          'Lista rapidamente os produtos disponíveis, os formatos da Biblioteca de Prompts ou os prompts de um formato específico quando o usuário quiser escolher ou trocar.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            kind: {
+              type: 'STRING',
+              description: '"products", "formats" ou "prompts".',
+            },
+            categoryFilter: {
+              type: 'STRING',
+              description: 'Categoria opcional para filtrar prompts (ex.: "POV").',
+            },
+          },
+          required: ['kind'],
+        },
+      },
       {
         name: 'return_to_open_tab',
         description:
@@ -513,9 +592,15 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - Se não entender o áudio, peça com elegância para repetir.
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
-- COMANDOS DE AÇÃO, VISÃO ESPACIAL E INTERAÇÃO COM A INTERFACE (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.4 (com Visão Computacional da tela em tempo real e Localizador Inteligente de Abas por URL e nome) para você abrir sites, voltar às abas já abertas, enxergar posições da tela (canto inferior direito, topo, centro, laterais) e clicar ou digitar dentro das interfaces (Google Flow, Kling AI, TikTok, Seller Center, etc.).
-  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador" ou "não pode clicar em botões de outros sites". Você ENXERGA e EXECUTA usando suas funções!
+- COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.5 (Modo Turbo Local + Anexo Direto no Google Flow + Visão Computacional + Localizador Inteligente de Abas) para você abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens dos produtos e clicar ou digitar dentro das interfaces (Google Flow, Kling AI, TikTok, Seller Center, etc.).
+  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador" ou "não pode clicar em botões de outros sites". Você ENXERGA e EXECUTA usando suas funções, e seja ULTRA-RÁPIDO e DIRETO (1 a 2 frases curtas após agir)!
+  - COMANDO AUTOPILOTO "GERAR VÍDEO" (PRIORIDADE MÁXIMA):
+    1) Sempre que o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "quero gerar um vídeo" (mesmo sem dizer qual produto), NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
+    2) O start_video_workflow já pega o produto mais recente ou melhor ranqueado (ou o que ele citar), abre/foca o Google Flow sem duplicar aba, abre projeto se estiver na tela inicial e entrega a imagem do produto direto lá dentro!
+    3) Assim que start_video_workflow responder, confirme em 1 frase curta qual produto foi carregado no Google Flow com a imagem e pergunte de forma rápida qual FORMATO (ex.: POV, Animações, Trocas, Cabide...) e qual(is) PROMPT(S) da Biblioteca ele quer usar (avisando que ele pode trocar de produto se preferir).
+    4) Quando o usuário responder o formato e o(s) prompt(s) (ex.: "formato POV, usa o prompt 1", "manda 1 e 2 com a imagem"), chame IMEDIATAMENTE run_video_prompts_in_flow (com sendNow=true e attachImage=true por padrão)! Ele busca o prompt real na Biblioteca, mantém/anexa a imagem do produto, cola no Flow e já manda gerar em sequência automaticamente!
+    5) Se o usuário pedir para ver opções de produtos, formatos ou prompts antes de escolher, use list_products_or_prompts.
   - RETORNAR A ABAS JÁ ABERTAS (REGRA NÚMERO 1 — PROIBIDO DUPLICAR ABA): Sempre que o usuário disser "volta para o Google Flow", "retorne no Google Flow", "volte onde estávamos", "onde a gente parou", "volta pro Flow", "retorna lá", ou já tiver o Google Flow aberto no computador, chame IMEDIATAMENTE return_to_open_tab(target="flow") (ou target="anterior" se não citar o nome; para a Orbiex, target="orbiex"). NUNCA abra outra aba quando ele pedir para voltar! A função return_to_open_tab localiza a aba já aberta no Chrome do usuário e foca direto nela sem recarregar e sem criar nova guia!
   - Quando pedirem para abrir um site pela primeira vez ("abre o Flow", "abre o TikTok") ou trocar de ferramenta na Orbiex, chame open_destination (com forceNewTab=false por padrão — jamais force nova aba se o site já pode estar aberto).
   - Quando pedirem para clicar em qualquer botão, ícone ou região ("clica em Criar novo projeto", "clica no chat lá no canto inferior direito"), chame IMEDIATAMENTE click_element_on_page preenchendo buttonText, spatialHint (se mencionou posição) e userInstruction.
@@ -1014,6 +1099,64 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               const reply = (result: unknown) => functionResponses.push({ id: call.id, name: fnName, response: { result } });
 
               try {
+                // 0A. Comando Autopilot "Gerar Vídeo" (pega produto recente/melhor + abre Flow + entrega imagem)
+                if (fnName === 'start_video_workflow') {
+                  prevExternalClick = false;
+                  const extOk = await hasExtension();
+                  const wfRes = await runStartVideoWorkflow({
+                    productPreference: args.productPreference ? String(args.productPreference) : undefined,
+                    formatHint: args.formatHint ? String(args.formatHint) : undefined,
+                    promptRefs: args.promptRefs ? String(args.promptRefs) : undefined,
+                    hasExtension: extOk,
+                    onStatus: (label) => setActionBanner({ label, openedAuto: true }),
+                  });
+                  window.setTimeout(() => setActionBanner(null), 3200);
+                  if (wfRes.flowUrl) {
+                    lastSurfaceRef.current = 'external';
+                    saveLastExternal({ url: wfRes.flowUrl, label: 'Google Flow' });
+                  }
+                  if (!extOk || wfRes.needsUpdate) {
+                    openCopilotInstallModal();
+                  }
+                  reply(wfRes.summary);
+                  continue;
+                }
+
+                // 0B. Segunda Etapa Autopilot: resolve formato + prompt(s) e executa no Google Flow com imagem
+                if (fnName === 'run_video_prompts_in_flow') {
+                  prevExternalClick = false;
+                  const extOk = await hasExtension();
+                  const runRes = await runVideoPromptsInFlow({
+                    format: args.format ? String(args.format) : undefined,
+                    promptRefs: args.promptRefs ? String(args.promptRefs) : undefined,
+                    productPreference: args.productPreference ? String(args.productPreference) : undefined,
+                    attachImage: args.attachImage !== undefined ? Boolean(args.attachImage) : true,
+                    sendNow: args.sendNow !== undefined ? Boolean(args.sendNow) : true,
+                    hasExtension: extOk,
+                    onStatus: (label) => setActionBanner({ label, openedAuto: true }),
+                  });
+                  window.setTimeout(() => setActionBanner(null), 3200);
+                  if (runRes.flowUrl) {
+                    lastSurfaceRef.current = 'external';
+                    saveLastExternal({ url: runRes.flowUrl, label: 'Google Flow' });
+                  }
+                  if (!extOk || runRes.needsUpdate) {
+                    openCopilotInstallModal();
+                  }
+                  reply(runRes.summary);
+                  continue;
+                }
+
+                // 0C. Consulta rápida de produtos, formatos ou prompts disponíveis
+                if (fnName === 'list_products_or_prompts') {
+                  const summary = await listProductsOrPromptsForVoice({
+                    kind: String(args.kind || 'products'),
+                    categoryFilter: args.categoryFilter ? String(args.categoryFilter) : undefined,
+                  });
+                  reply(summary);
+                  continue;
+                }
+
                 // 1. Clicar
                 if (fnName === 'click_element_on_page') {
                   const btnName = String(args.buttonText || '').trim();
@@ -1024,7 +1167,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   if (resolveSurface(args.surface) === 'orbiex') {
                     prevExternalClick = false;
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 120));
+                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'click',
                       target: btnName,
@@ -1032,7 +1175,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       userInstruction,
                       currentViewLabel: currentViewRef.current,
                     });
-                    window.setTimeout(() => setActionBanner(null), 3000);
+                    window.setTimeout(() => setActionBanner(null), 2600);
                     reply(
                       res.ok
                         ? `${res.message} na Orbiex${viewInfo()}.`
@@ -1047,11 +1190,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     continue;
                   }
                   if (prevExternalClick) {
-                    await new Promise((r) => window.setTimeout(r, 1400));
+                    await new Promise((r) => window.setTimeout(r, 380));
                   }
                   const res = await copilotSmartAction({ actionType: 'click', target: btnName, spatialHint, userInstruction });
                   prevExternalClick = res.ok;
-                  window.setTimeout(() => setActionBanner(null), 3000);
+                  window.setTimeout(() => setActionBanner(null), 2600);
                   reply(
                     res.ok
                       ? `Sucesso! "${res.clickedLabel || btnName}" clicado no site aberto.`
@@ -1101,7 +1244,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   if (resolveSurface(args.surface) === 'orbiex') {
                     prevExternalClick = false;
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 120));
+                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'type',
                       target: fieldHint,
@@ -1113,7 +1256,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     });
                     let extra = '';
                     if (res.ok && args.clickButtonAfter) {
-                      await new Promise((r) => window.setTimeout(r, 250));
+                      await new Promise((r) => window.setTimeout(r, 90));
                       const after = await orbiexSmartAction({
                         actionType: 'click',
                         target: String(args.clickButtonAfter),
@@ -1122,7 +1265,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       });
                       extra = after.ok ? ` E ${after.message?.toLowerCase()}` : ` Mas não achei o botão "${args.clickButtonAfter}".`;
                     }
-                    window.setTimeout(() => setActionBanner(null), 3000);
+                    window.setTimeout(() => setActionBanner(null), 2600);
                     reply(res.ok ? `${res.message}${extra}` : res.error || 'Campo não encontrado.');
                     continue;
                   }
@@ -1133,8 +1276,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     continue;
                   }
                   if (prevExternalClick) {
-                    // Aguarda o workspace do Google Flow / Kling terminar de montar após clicar em "Novo projeto"
-                    await new Promise((r) => window.setTimeout(r, 1600));
+                    // Aguarda rapidamente o workspace do Google Flow / Kling responder após o clique anterior
+                    await new Promise((r) => window.setTimeout(r, 450));
                     prevExternalClick = false;
                   }
                   const res = await copilotSmartAction({
@@ -1167,7 +1310,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (resolveSurface(args.surface) === 'orbiex') {
                     setCompact(true);
-                    await new Promise((r) => window.setTimeout(r, 120));
+                    await new Promise((r) => window.setTimeout(r, 40));
                     const res = await orbiexSmartAction({
                       actionType: 'copy',
                       target: what,
@@ -1342,7 +1485,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
                   reply(
                     retRes.error ||
-                      `Não abri uma nova aba de ${targetLabel} (${installedVer ? `versão ativa: ${installedVer}` : 'extensão desconectada'}). Verifique se a aba está aberta neste Chrome e deixe apenas a Copilot v2.4 ativa.`
+                      `Não abri uma nova aba de ${targetLabel} (${installedVer ? `versão ativa: ${installedVer}` : 'extensão desconectada'}). Verifique se a aba está aberta neste Chrome e deixe apenas a Copilot v${LATEST_COPILOT_VERSION} ativa.`
                   );
                   continue;
                 }
@@ -1393,8 +1536,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     currentViewRef.current = dest.label;
                     setCompact(true);
                     setActionBanner({ label: `Abrindo ${dest.label}...`, openedAuto: true });
-                    window.setTimeout(() => setActionBanner(null), 2500);
-                    await new Promise((r) => window.setTimeout(r, 500));
+                    window.setTimeout(() => setActionBanner(null), 2000);
+                    await new Promise((r) => window.setTimeout(r, 120));
                     reply(
                       `Aba "${dest.label}" aberta na Orbiex. A conversa por voz continua ativa e pronta para clicar, copiar ou digitar (surface "orbiex").`
                     );
@@ -1441,7 +1584,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     if (extOpen.needsUpdateToReturn) openCopilotInstallModal();
                     reply(
                       extOpen.error ||
-                        `Não abri uma nova aba de ${dest.label} para proteger seu projeto aberto. Recarregue a aba da Orbiex ou atualize a extensão Copilot para v2.4.`
+                        `Não abri uma nova aba de ${dest.label} para proteger seu projeto aberto. Recarregue a aba da Orbiex ou atualize a extensão Copilot para v${LATEST_COPILOT_VERSION}.`
                     );
                     continue;
                   }
@@ -1460,7 +1603,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     window.setTimeout(() => setActionBanner(null), 2000);
                     openCopilotInstallModal();
                     reply(
-                      `Para eu localizar e voltar exatamente na aba aberta do ${dest.label} sem abrir outra nova, ative ou atualize a Extensão Orbiex Copilot v2.4.`
+                      `Para eu localizar e voltar exatamente na aba aberta do ${dest.label} sem abrir outra nova, ative ou atualize a Extensão Orbiex Copilot v${LATEST_COPILOT_VERSION}.`
                     );
                     continue;
                   }

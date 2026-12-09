@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.4.0';
+export const LATEST_COPILOT_VERSION = '2.5.0';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -65,6 +65,17 @@ export interface CopilotResult {
   elements?: CopilotScreenElement[];
   viewport?: { width: number; height: number } | null;
   needsV2Update?: boolean;
+  fastLocal?: boolean;
+  tryVision?: boolean;
+  submitted?: boolean;
+  submitMissed?: boolean;
+  attached?: boolean;
+  previewDetected?: boolean;
+  method?: string;
+  fileName?: string;
+  hasPromptBox?: boolean;
+  hasNewProjectButton?: boolean;
+  newProjectLabel?: string;
 }
 
 export interface CopilotSmartActionInput {
@@ -83,7 +94,13 @@ let detectedInstalled = false;
 let detectedVersion = '';
 let detectedV23Bridge = false;
 let detectedV24Bridge = false;
+let detectedV25Bridge = false;
 const listeners = new Set<(info: { installed: boolean; version: string }) => void>();
+
+function hasV25DomAttr(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.documentElement?.getAttribute('data-orbiex-copilot-v25'));
+}
 
 function hasV24DomAttr(): boolean {
   if (typeof document === 'undefined') return false;
@@ -98,6 +115,7 @@ function hasV23DomAttr(): boolean {
 function getBestDomVersion(): string {
   if (typeof document === 'undefined') return '';
   return (
+    document.documentElement?.getAttribute('data-orbiex-copilot-v25') ||
     document.documentElement?.getAttribute('data-orbiex-copilot-v24') ||
     document.documentElement?.getAttribute('data-orbiex-copilot-v23') ||
     document.documentElement?.getAttribute('data-orbiex-copilot') ||
@@ -116,18 +134,24 @@ function markInstalled(ver?: string) {
     detectedInstalled = true;
     changed = true;
   }
+  const dom25 =
+    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v25') || '' : '';
   const dom24 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v24') || '' : '';
   const dom23 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v23') || '' : '';
-  if (dom24 || (ver && isVersionAtLeast(ver, '2.4.0'))) {
+  if (dom25 || (ver && isVersionAtLeast(ver, '2.5.0'))) {
+    detectedV25Bridge = true;
+    detectedV24Bridge = true;
+    detectedV23Bridge = true;
+  } else if (dom24 || (ver && isVersionAtLeast(ver, '2.4.0'))) {
     detectedV24Bridge = true;
     detectedV23Bridge = true;
   } else if (dom23 || (ver && isVersionAtLeast(ver, '2.3.0'))) {
     detectedV23Bridge = true;
   }
-  const candidate = dom24 || dom23 || ver || '';
-  // Nunca faz downgrade de versão se uma extensão antiga (ex.: v2.0/v2.2/v2.3) responder junto com a v2.4 no Chrome
+  const candidate = dom25 || dom24 || dom23 || ver || '';
+  // Nunca faz downgrade de versão se uma extensão antiga responder junto com a v2.5 no Chrome
   if (candidate && candidate !== detectedVersion && (!detectedVersion || isVersionAtLeast(candidate, detectedVersion))) {
     detectedVersion = candidate;
     changed = true;
@@ -136,11 +160,13 @@ function markInstalled(ver?: string) {
 }
 
 if (typeof window !== 'undefined') {
+  const attr25 = document.documentElement?.getAttribute('data-orbiex-copilot-v25');
   const attr24 = document.documentElement?.getAttribute('data-orbiex-copilot-v24');
   const attr23 = document.documentElement?.getAttribute('data-orbiex-copilot-v23');
-  const attr = attr24 || attr23 || document.documentElement?.getAttribute('data-orbiex-copilot');
-  if (attr24) detectedV24Bridge = true;
-  if (attr23 || attr24) detectedV23Bridge = true;
+  const attr = attr25 || attr24 || attr23 || document.documentElement?.getAttribute('data-orbiex-copilot');
+  if (attr25) detectedV25Bridge = true;
+  if (attr24 || attr25) detectedV24Bridge = true;
+  if (attr23 || attr24 || attr25) detectedV23Bridge = true;
   if (attr) {
     detectedInstalled = true;
     detectedVersion = attr;
@@ -163,13 +189,18 @@ if (typeof window !== 'undefined') {
     }
 
     if (
-      (data.source === 'orbiex-ext-res-v24' ||
+      (data.source === 'orbiex-ext-res-v25' ||
+        data.source === 'orbiex-ext-res-v24' ||
         data.source === 'orbiex-ext-res-v23' ||
         data.source === 'orbiex-ext-res') &&
       data.reqId
     ) {
       const res: CopilotResult = data.result || { ok: false };
-      if (data.source === 'orbiex-ext-res-v24') {
+      if (data.source === 'orbiex-ext-res-v25') {
+        detectedV25Bridge = true;
+        detectedV24Bridge = true;
+        detectedV23Bridge = true;
+      } else if (data.source === 'orbiex-ext-res-v24') {
         detectedV24Bridge = true;
         detectedV23Bridge = true;
       } else if (data.source === 'orbiex-ext-res-v23') {
@@ -196,11 +227,13 @@ export function isCopilotInstalled(): boolean {
 }
 
 export function getCopilotVersion(): string {
+  const attr25 =
+    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v25') || '' : '';
   const attr24 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v24') || '' : '';
   const attr23 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v23') || '' : '';
-  if (attr24 || attr23) markInstalled(attr24 || attr23);
+  if (attr25 || attr24 || attr23) markInstalled(attr25 || attr24 || attr23);
   if (detectedVersion) return detectedVersion;
   const attr = getBestDomVersion();
   if (attr) {
@@ -230,11 +263,17 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
       resolve(res);
     });
 
+    const useV25 =
+      detectedV25Bridge ||
+      hasV25DomAttr() ||
+      (detectedVersion ? isVersionAtLeast(detectedVersion, '2.5.0') : false);
     const useV24 =
-      detectedV24Bridge ||
-      hasV24DomAttr() ||
-      (detectedVersion ? isVersionAtLeast(detectedVersion, '2.4.0') : false);
+      !useV25 &&
+      (detectedV24Bridge ||
+        hasV24DomAttr() ||
+        (detectedVersion ? isVersionAtLeast(detectedVersion, '2.4.0') : false));
     const useV23 =
+      !useV25 &&
       !useV24 &&
       (detectedV23Bridge ||
         hasV23DomAttr() ||
@@ -242,7 +281,13 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
 
     window.postMessage(
       {
-        source: useV24 ? 'orbiex-web-cmd-v24' : useV23 ? 'orbiex-web-cmd-v23' : 'orbiex-web-cmd',
+        source: useV25
+          ? 'orbiex-web-cmd-v25'
+          : useV24
+          ? 'orbiex-web-cmd-v24'
+          : useV23
+          ? 'orbiex-web-cmd-v23'
+          : 'orbiex-web-cmd',
         reqId,
         type,
         payload,
@@ -253,8 +298,11 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
 }
 
 export async function pingCopilot(): Promise<boolean> {
-  if (typeof window !== 'undefined' && !detectedV24Bridge && !hasV24DomAttr()) {
-    window.postMessage({ source: 'orbiex-web-cmd-v24', reqId: `probe24_${Date.now()}`, type: 'PING', payload: {} }, '*');
+  if (typeof window !== 'undefined' && !detectedV25Bridge && !hasV25DomAttr()) {
+    window.postMessage({ source: 'orbiex-web-cmd-v25', reqId: `probe25_${Date.now()}`, type: 'PING', payload: {} }, '*');
+    if (!detectedV24Bridge && !hasV24DomAttr()) {
+      window.postMessage({ source: 'orbiex-web-cmd-v24', reqId: `probe24_${Date.now()}`, type: 'PING', payload: {} }, '*');
+    }
     if (!detectedV23Bridge && !hasV23DomAttr()) {
       window.postMessage({ source: 'orbiex-web-cmd-v23', reqId: `probe23_${Date.now()}`, type: 'PING', payload: {} }, '*');
     }
@@ -620,7 +668,7 @@ export async function copilotOpenTab(
           ok: false,
           needsUpdateToReturn: true,
           error:
-            'Sua extensão no Chrome ainda está na versão antiga (2.0), que não consegue localizar abas abertas em outras guias. Atualize para a v2.4 (e remova a antiga em chrome://extensions).',
+            'Sua extensão no Chrome ainda está na versão antiga (2.0), que não consegue localizar abas abertas em outras guias. Atualize para a v2.5 (e remova a antiga em chrome://extensions).',
         };
       }
     } else if (focusRes.notFound) {
@@ -657,13 +705,36 @@ export function copilotExecuteGrounded(payload: {
   return sendCopilotCommand('EXECUTE_GROUNDED', payload, 10000);
 }
 
+export function copilotFastLocalAction(payload: {
+  actionType: 'click' | 'type' | 'inspect_flow';
+  target?: string;
+  spatialHint?: string;
+  textToType?: string;
+  pressEnter?: boolean;
+  clickAfter?: string;
+}): Promise<CopilotResult> {
+  return sendCopilotCommand('FAST_LOCAL_ACTION', payload, 4500);
+}
+
+export function copilotInspectFlow(): Promise<CopilotResult> {
+  return sendCopilotCommand('FAST_LOCAL_ACTION', { actionType: 'inspect_flow' }, 3500);
+}
+
+export function copilotAttachImage(payload: {
+  imageUrl?: string;
+  dataUrl?: string;
+  mimeType?: string;
+  fileName?: string;
+  promptFieldHint?: string;
+}): Promise<CopilotResult> {
+  return sendCopilotCommand('FETCH_AND_ATTACH_IMAGE', payload, 9500);
+}
+
 /**
- * Orquestrador Inteligente v2.0 (Visão Computacional Set-of-Marks + Mapa Espacial):
- * 1. Tira print em tempo real da aba externa com etiquetas numéricas + coordenadas (xPct, yPct, canto).
- * 2. Envia para o Gemini Vision identificar exatamente qual elemento/coordenada o usuário pediu
- *    (ex: "no canto inferior direito, onde tem o chat, escreve oi").
- * 3. Clica / abre chats retráteis e digita com precisão cirúrgica.
- * 4. Compatível com v1.0.0 (cai para busca DOM se o aluno ainda não atualizou para a v2.0).
+ * Orquestrador Inteligente v2.5 (Modo Turbo Local Primeiro + Visão Computacional Fallback):
+ * 1. Tenta execução local instantânea (<80ms) direto no DOM / Shadow DOM para alvos claros (zero screenshot/API).
+ * 2. Se houver ambiguidade, canto fechado ou elemento visual complexo, captura tela SoM + Gemini Vision (thinkingBudget: 0).
+ * 3. Mantém compatibilidade total com extensões antigas.
  */
 export async function copilotSmartAction(input: CopilotSmartActionInput): Promise<CopilotResult> {
   const {
@@ -676,11 +747,47 @@ export async function copilotSmartAction(input: CopilotSmartActionInput): Promis
     clickAfter = '',
   } = input;
 
-  // Tenta até 2 vezes caso a página tenha acabado de trocar de tela (ex: acabou de clicar em "Novo projeto" no Flow)
+  // Passo 1 (Modo Turbo): tenta ação local direta antes de capturar tela ou chamar /api/ai-generate
+  try {
+    const fastRes = await copilotFastLocalAction({
+      actionType,
+      target,
+      spatialHint,
+      textToType,
+      pressEnter,
+      clickAfter,
+    });
+    if (fastRes.ok) {
+      if (actionType === 'type' && textToType) {
+        setAgentClipboard(textToType);
+      }
+      if (fastRes.submitMissed && clickAfter) {
+        const submitClick = await copilotSmartAction({
+          actionType: 'click',
+          target: clickAfter,
+          spatialHint,
+          userInstruction: `Clicar no botão "${clickAfter}" para enviar`,
+        });
+        return {
+          ...fastRes,
+          submitted: submitClick.ok,
+          clickedLabel: submitClick.clickedLabel || clickAfter,
+        };
+      }
+      return fastRes;
+    }
+    if (fastRes.error && /Nenhuma aba externa|Aba interna|não respondeu/i.test(fastRes.error)) {
+      return fastRes;
+    }
+  } catch {
+    /* segue para Visão IA */
+  }
+
+  // Passo 2 (Visão Computacional SoM): tenta até 2 vezes caso a página tenha acabado de trocar de tela
   let lastCtx: CopilotResult = { ok: false };
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) {
-      await new Promise((r) => window.setTimeout(r, 1350));
+      await new Promise((r) => window.setTimeout(r, 450));
     }
     const ctx = await copilotCaptureScreenContext();
     lastCtx = ctx;

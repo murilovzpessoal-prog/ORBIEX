@@ -14,7 +14,61 @@ const ACTIVE_GEMINI_KEY = Buffer.from(
   'base64'
 ).toString('utf8');
 
-const MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+const MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
+
+/**
+ * Executa chamada JSON no Gemini com timeout explícito e thinkingBudget: 0 para resposta ultrarrápida.
+ */
+async function callGeminiJson({
+  key,
+  contents,
+  systemText,
+  generationConfig = {},
+  timeoutMs = 20000,
+  validate,
+  label = 'ai-generate',
+}) {
+  if (!key) return null;
+  const mergedGenConfig = {
+    responseMimeType: 'application/json',
+    thinkingConfig: { thinkingBudget: 0 },
+    ...generationConfig,
+  };
+
+  for (const model of MODELS) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          ...(controller ? { signal: controller.signal } : {}),
+          body: JSON.stringify({
+            contents,
+            systemInstruction: { parts: [{ text: systemText }] },
+            generationConfig: mergedGenConfig,
+          }),
+        }
+      );
+      if (!r.ok) {
+        console.warn(`${label} ${model} status ${r.status}`);
+        continue;
+      }
+      const data = await r.json();
+      const parsed = parseJSON(data.candidates?.[0]?.content?.parts?.[0]?.text);
+      if (parsed && (!validate || validate(parsed))) {
+        return { model, data: parsed };
+      }
+    } catch (err) {
+      console.warn(`${label} ${model} error:`, err?.message || String(err));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
 const CREATIVE_ANGLES = [
   'dor e frustração do cliente antes de conhecer o produto',
@@ -353,39 +407,27 @@ FORMATO JSON OBRIGATÓRIO:
 ${format}`;
 
       const key = ACTIVE_GEMINI_KEY || process.env.GEMINI_API_KEY;
-      for (const model of MODELS) {
-        try {
-          const r = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: promptText }] }],
-                systemInstruction: { parts: [{ text: DEEP_AUDIT_SYSTEM }] },
-                generationConfig: {
-                  temperature: 0.65,
-                  topP: 0.92,
-                  responseMimeType: 'application/json',
-                  maxOutputTokens: 4096,
-                },
-              }),
-            }
-          );
-          if (!r.ok) continue;
-          const data = await r.json();
-          const parsed = parseJSON(data.candidates?.[0]?.content?.parts?.[0]?.text);
-          if (parsed) {
-            return res.status(200).json({
-              success: true,
-              data: parsed,
-              linkIntel,
-              provider: `forensic-${model}`,
-            });
-          }
-        } catch (err) {
-          console.warn(`deep_audit ${model} error:`, err.message);
-        }
+      const result = await callGeminiJson({
+        key,
+        contents: [{ role: 'user', parts: [{ text: promptText }] }],
+        systemText: DEEP_AUDIT_SYSTEM,
+        generationConfig: {
+          temperature: 0.65,
+          topP: 0.92,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 4096,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+        timeoutMs: 22000,
+        label: 'deep_audit',
+      });
+      if (result) {
+        return res.status(200).json({
+          success: true,
+          data: result.data,
+          linkIntel,
+          provider: `forensic-${result.model}`,
+        });
       }
 
       return res.status(200).json({ success: false, linkIntel, fallback: true });
@@ -435,34 +477,27 @@ Retorne APENAS o JSON: {"uid": number | null, "xPct": number, "yPct": number, "s
       }
       vParts.push({ text: visionPrompt });
 
-      for (const model of MODELS) {
-        try {
-          const r = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: vParts }],
-                systemInstruction: { parts: [{ text: VISION_SYSTEM }] },
-                generationConfig: {
-                  temperature: 0.1,
-                  topP: 0.85,
-                  responseMimeType: 'application/json',
-                  maxOutputTokens: 512,
-                },
-              }),
-            }
-          );
-          if (!r.ok) continue;
-          const data = await r.json();
-          const parsed = parseJSON(data.candidates?.[0]?.content?.parts?.[0]?.text);
-          if (parsed && (parsed.uid !== undefined || typeof parsed.xPct === 'number')) {
-            return res.status(200).json({ success: true, data: parsed, provider: `vision-${model}` });
-          }
-        } catch (err) {
-          console.warn(`vision_grounding ${model} error:`, err.message);
-        }
+      const visionResult = await callGeminiJson({
+        key,
+        contents: [{ role: 'user', parts: vParts }],
+        systemText: VISION_SYSTEM,
+        generationConfig: {
+          temperature: 0.1,
+          topP: 0.85,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 256,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+        timeoutMs: 7500,
+        validate: (parsed) => parsed.uid !== undefined || typeof parsed.xPct === 'number',
+        label: 'vision_grounding',
+      });
+      if (visionResult) {
+        return res.status(200).json({
+          success: true,
+          data: visionResult.data,
+          provider: `vision-${visionResult.model}`,
+        });
       }
       return res.status(200).json({ success: false, fallback: true });
     }
@@ -495,35 +530,27 @@ ${format}`;
     }
     parts.push({ text: userText });
 
-    for (const model of MODELS) {
-      try {
-        const r = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts }],
-              systemInstruction: { parts: [{ text: SYSTEM }] },
-              generationConfig: {
-                temperature: 1.0,
-                topP: 0.95,
-                responseMimeType: 'application/json',
-                maxOutputTokens: 4096,
-              },
-            }),
-          }
-        );
-        if (!r.ok) {
-          console.warn(`ai-generate ${model} status ${r.status}`);
-          continue;
-        }
-        const data = await r.json();
-        const parsed = parseJSON(data.candidates?.[0]?.content?.parts?.[0]?.text);
-        if (parsed) return res.status(200).json({ success: true, data: parsed, provider: `gemini-${model}`, variation });
-      } catch (err) {
-        console.warn(`ai-generate ${model} error:`, err.message);
-      }
+    const genResult = await callGeminiJson({
+      key,
+      contents: [{ role: 'user', parts }],
+      systemText: SYSTEM,
+      generationConfig: {
+        temperature: 1.0,
+        topP: 0.95,
+        responseMimeType: 'application/json',
+        maxOutputTokens: 4096,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+      timeoutMs: 22000,
+      label: 'ai-generate',
+    });
+    if (genResult) {
+      return res.status(200).json({
+        success: true,
+        data: genResult.data,
+        provider: `gemini-${genResult.model}`,
+        variation,
+      });
     }
 
     // Gateway secundário

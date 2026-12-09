@@ -1,10 +1,11 @@
 /**
- * Orbiex Copilot Agent v2.0 — Set-of-Marks Vision + Inteligência Espacial (DOM & Shadow DOM)
- * Enxerga posições na tela (canto inferior direito, topo, lateral, centro), caça chats retráteis,
- * caixas de prompt e botões com ícone, destaca em dourado e executa cliques e digitação reais.
+ * Orbiex Copilot Agent v2.5 — Modo Turbo Local + Set-of-Marks Vision + Anexo Direto no Flow
+ * Executa ações locais óbvias em milissegundos, injeta imagens direto no Google Flow
+ * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V2__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V25__) return;
+  window.__ORBIEX_COPILOT_AGENT_V25__ = true;
   window.__ORBIEX_COPILOT_AGENT_V2__ = true;
 
   const uidMap = new Map();
@@ -365,7 +366,7 @@
       'width:7px;height:7px;border-radius:50%;background:radial-gradient(circle,#fff3c4 0%,#d4af37 70%);box-shadow:0 0 10px #d4af37;flex-shrink:0;';
 
     const label = document.createElement('span');
-    label.textContent = 'Orbiex Copilot v2';
+    label.textContent = 'Orbiex Copilot v2.5';
     hudBadgeTextEl = label;
 
     wrap.appendChild(dot);
@@ -387,8 +388,8 @@
     if (!hudBadgeTextEl) return;
     hudBadgeTextEl.textContent = text;
     setTimeout(() => {
-      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2';
-    }, 3500);
+      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.5';
+    }, 3200);
   }
 
   function highlightElement(el, actionText) {
@@ -538,7 +539,7 @@
     if (actionType === 'click') {
       const { label } = extractRichLabel(targetEl);
       highlightElement(targetEl, `Clicou: ${label.slice(0, 26)}`);
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 25));
       simulateRealClick(targetEl, px, py);
       return { ok: true, clickedLabel: label, message: `Clicado em "${label}" com sucesso.` };
     }
@@ -564,7 +565,7 @@
 
       // 1. Clica no alvo primeiro (se for um botão/container de chat retrátil no canto inferior direito, ele abre!)
       simulateRealClick(targetEl, px, py);
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 120));
 
       const resolveNewlyOpenedOrFocused = () => {
         if (isEditableElement(targetEl) && isVisible(targetEl)) return targetEl;
@@ -578,8 +579,8 @@
 
       let editableEl = resolveNewlyOpenedOrFocused();
       if (!editableEl) {
-        // Aguarda mais 260ms caso o painel/gaveta do chat tenha animação de abertura
-        await new Promise((r) => setTimeout(r, 260));
+        // Aguarda mais 140ms caso o painel/gaveta do chat tenha animação de abertura
+        await new Promise((r) => setTimeout(r, 140));
         editableEl = resolveNewlyOpenedOrFocused();
       }
 
@@ -599,11 +600,11 @@
       }
 
       highlightElement(editableEl, `Digitando: "${String(textToType).slice(0, 22)}"`);
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 35));
       setInputValueReal(editableEl, String(textToType));
 
       if (submitUid && uidMap.get(Number(submitUid)) && isVisible(uidMap.get(Number(submitUid)))) {
-        await new Promise((r) => setTimeout(r, 260));
+        await new Promise((r) => setTimeout(r, 90));
         const subEl = uidMap.get(Number(submitUid));
         highlightElement(subEl, 'Enviando...');
         simulateRealClick(subEl);
@@ -611,7 +612,7 @@
       }
 
       if (pressEnter) {
-        await new Promise((r) => setTimeout(r, 180));
+        await new Promise((r) => setTimeout(r, 70));
         simulateEnterKey(editableEl);
         return { ok: true, message: `Texto "${textToType}" digitado e Enter pressionado.` };
       }
@@ -676,7 +677,7 @@
     return bestScore >= 42 ? best : null;
   }
 
-  function findBestInputLocal(targetHint, spatialHint) {
+  function findBestInputLocalScored(targetHint, spatialHint) {
     const all = collectElements(document);
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
@@ -685,7 +686,7 @@
     const inputs = all.filter((el) => isEditableElement(el) && isVisible(el));
     if (!inputs.length) return null;
 
-    let best = inputs[0];
+    let best = null;
     let bestScore = -999;
 
     for (const el of inputs) {
@@ -694,19 +695,350 @@
       const r = el.getBoundingClientRect();
       const xPct = ((r.left + r.width / 2) / vw) * 100;
       const yPct = ((r.top + r.height / 2) / vh) * 100;
+      const spatialBonus = spatialHint ? scoreSpatialHint(spatialHint, xPct, yPct) : 0;
 
-      let sc = scoreSpatialHint(`${spatialHint || ''} ${targetHint || ''}`, xPct, yPct);
+      let sc = spatialBonus + scoreSpatialHint(targetHint || '', xPct, yPct);
       for (const h of hints) {
         if (meta.includes(h)) sc += 32;
       }
-      sc += Math.min(14, (r.width * r.height) / 6000);
+      if (/prompt|descrev|escrev|create|generat|imagine|digite|message|ask/.test(meta)) {
+        sc += 28;
+      }
+      if ((el.tagName || '').toLowerCase() === 'textarea' || el.isContentEditable) {
+        sc += 12;
+      }
+      sc += Math.min(18, (r.width * r.height) / 5500);
 
       if (sc > bestScore) {
         bestScore = sc;
-        best = el;
+        best = { el, score: sc, label, xPct, yPct, spatialBonus, totalInputs: inputs.length };
       }
     }
     return best;
+  }
+
+  function findBestInputLocal(targetHint, spatialHint) {
+    return findBestInputLocalScored(targetHint, spatialHint)?.el || null;
+  }
+
+  function findSubmitButtonNearEditable(editableEl, clickAfterHint, spatialHint) {
+    const terms = expandSynonyms(clickAfterHint || 'gerar enviar');
+    let container = editableEl?.parentElement;
+    for (let depth = 0; depth < 6 && container; depth++) {
+      const btns = collectElements(container).filter(
+        (el) => isClickable(el) && isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+      );
+      let best = null;
+      let bestScore = 0;
+      for (const btn of btns) {
+        const { label } = extractRichLabel(btn);
+        const m = norm(label);
+        let sc = 0;
+        for (const t of terms) {
+          if (m === t) sc = Math.max(sc, 100);
+          else if (m.includes(t)) sc = Math.max(sc, 78);
+        }
+        if (/\b(arrow_forward|arrow_upward|send|gerar|criar|create|generate|submit|enviar)\b/.test(m)) {
+          sc = Math.max(sc, 85);
+        }
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = { el: btn, label: label || 'Enviar', score: sc };
+        }
+      }
+      if (best && bestScore >= 70) return best;
+      container = container.parentElement;
+    }
+
+    const globalBtn = findBestClickableLocal(clickAfterHint, spatialHint);
+    return globalBtn && globalBtn.score >= 75 ? globalBtn : null;
+  }
+
+  /**
+   * Execução Turbo Local (v2.5): age direto em <80ms quando o alvo é claro no DOM/Shadow DOM,
+   * sem gastar screenshot nem chamada ao Gemini Vision. Se houver dúvida ou canto fechado, retorna tryVision: true.
+   */
+  async function executeFastLocalAction(payload) {
+    const {
+      actionType = 'click',
+      target = '',
+      spatialHint = '',
+      textToType = '',
+      pressEnter = false,
+      clickAfter = '',
+    } = payload || {};
+
+    if (actionType === 'inspect_flow') {
+      const editables = collectElements(document).filter((el) => isEditableElement(el) && isVisible(el));
+      const newProjectBtn = findBestClickableLocal('novo projeto', '');
+      const hasPromptBox = editables.some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 160;
+      });
+      return {
+        ok: true,
+        fastLocal: true,
+        url: window.location.href,
+        title: document.title,
+        hasPromptBox,
+        hasNewProjectButton: Boolean(newProjectBtn && newProjectBtn.score >= 82),
+        newProjectLabel: newProjectBtn?.label || '',
+      };
+    }
+
+    if (actionType === 'click') {
+      const match = findBestClickableLocal(target, spatialHint);
+      const minScore = spatialHint ? 105 : 82;
+      if (!match || match.score < minScore) {
+        return { ok: false, tryVision: true, reason: match ? 'low_confidence' : 'not_found' };
+      }
+      highlightElement(match.el, `Rápido: ${match.label.slice(0, 24)}`);
+      await new Promise((r) => setTimeout(r, 25));
+      simulateRealClick(match.el);
+      return {
+        ok: true,
+        fastLocal: true,
+        clickedLabel: match.label,
+        message: `Clicado em "${match.label}" com sucesso.`,
+      };
+    }
+
+    if (actionType === 'type') {
+      const match = findBestInputLocalScored(target || 'prompt', spatialHint);
+      if (!match) {
+        return { ok: false, tryVision: true, reason: 'no_visible_input' };
+      }
+      if (spatialHint && match.spatialBonus < 28) {
+        return { ok: false, tryVision: true, reason: 'input_outside_spatial_hint' };
+      }
+      if (!spatialHint && match.score < 24 && match.totalInputs > 1) {
+        return { ok: false, tryVision: true, reason: 'ambiguous_multiple_inputs' };
+      }
+
+      highlightElement(match.el, `Colando rápido...`);
+      simulateRealClick(match.el);
+      await new Promise((r) => setTimeout(r, 30));
+      setInputValueReal(match.el, String(textToType));
+
+      let submitted = false;
+      let clickedLabel = '';
+      if (clickAfter) {
+        await new Promise((r) => setTimeout(r, 45));
+        const sub = findSubmitButtonNearEditable(match.el, clickAfter, spatialHint);
+        if (sub) {
+          highlightElement(sub.el, 'Enviando...');
+          simulateRealClick(sub.el);
+          submitted = true;
+          clickedLabel = sub.label;
+        }
+      } else if (pressEnter) {
+        await new Promise((r) => setTimeout(r, 40));
+        simulateEnterKey(match.el);
+        submitted = true;
+      }
+
+      return {
+        ok: true,
+        fastLocal: true,
+        submitted,
+        submitMissed: Boolean(clickAfter && !submitted),
+        clickedLabel,
+        message: submitted
+          ? `Texto inserido e enviado (${clickedLabel || 'Enter'}).`
+          : `Texto inserido no campo com sucesso.`,
+      };
+    }
+
+    return { ok: false, tryVision: true, reason: 'unsupported_action' };
+  }
+
+  function base64ToUint8Array(base64) {
+    const clean = String(base64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function countAttachmentSignals() {
+    const all = collectElements(document);
+    let count = 0;
+    for (const el of all) {
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'img' && isVisible(el)) {
+        const src = el.getAttribute('src') || '';
+        const r = el.getBoundingClientRect();
+        if ((src.startsWith('blob:') || src.startsWith('data:')) && r.width >= 24 && r.height >= 24) {
+          count++;
+        }
+      } else if (tag === 'button' && isVisible(el)) {
+        const meta = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
+        if (/\b(remover|remove|excluir|delete|clear)\b/.test(meta) && /image|imagem|frame|quadro|asset|anexo|ingredient/.test(meta)) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Entrega e anexa uma imagem diretamente dentro do editor ativo (Google Flow / IA)
+   * usando File + DataTransfer sem abrir janela nativa do sistema.
+   */
+  async function attachImageToPage(payload) {
+    const { base64Data, mimeType = 'image/jpeg', fileName = 'orbiex-produto.jpg', promptFieldHint = 'prompt' } = payload || {};
+    if (!base64Data) {
+      return { ok: false, error: 'Dados da imagem ausentes.' };
+    }
+
+    let file;
+    try {
+      const bytes = base64ToUint8Array(base64Data);
+      const safeType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+      const blob = new Blob([bytes], { type: safeType });
+      file = new File([blob], fileName, { type: safeType, lastModified: Date.now() });
+    } catch (err) {
+      return { ok: false, error: `Falha ao montar arquivo de imagem: ${err?.message || err}` };
+    }
+
+    const beforeCount = countAttachmentSignals();
+    const all = collectElements(document);
+    const editableMatch = findBestInputLocalScored(promptFieldHint || 'prompt', '');
+    const editable = editableMatch?.el || null;
+
+    // 1. Tenta input[type="file"] de imagem no DOM / Shadow DOM (sem nunca chamar .click())
+    const fileInputs = all.filter((el) => {
+      if ((el.tagName || '').toLowerCase() !== 'input') return false;
+      if ((el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
+      if (el.disabled) return false;
+      const accept = (el.getAttribute('accept') || '').toLowerCase();
+      return !accept || accept.includes('image') || accept.includes('*');
+    });
+
+    if (fileInputs.length > 0) {
+      let chosenInput = fileInputs[0];
+      if (editable) {
+        let p = editable.parentElement;
+        for (let d = 0; d < 6 && p; d++) {
+          const hit = fileInputs.find((fi) => p.contains(fi));
+          if (hit) {
+            chosenInput = hit;
+            break;
+          }
+          p = p.parentElement;
+        }
+      }
+
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        chosenInput.files = dt.files;
+        chosenInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        chosenInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        await new Promise((r) => setTimeout(r, 240));
+        const afterCount = countAttachmentSignals();
+        if (afterCount > beforeCount) {
+          if (editable) highlightElement(editable, 'Imagem anexada no Flow!');
+          else flashHudStatus('Imagem anexada no Flow!');
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'file_input',
+            fileName,
+            message: 'Imagem do produto anexada diretamente no Google Flow.',
+          };
+        }
+      } catch {
+        /* segue para paste / drop */
+      }
+    }
+
+    // 2. Cola via ClipboardEvent('paste') direto na caixa de prompt
+    if (editable) {
+      try {
+        simulateRealClick(editable);
+        await new Promise((r) => setTimeout(r, 35));
+        const dtPaste = new DataTransfer();
+        dtPaste.items.add(file);
+        editable.dispatchEvent(
+          new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clipboardData: dtPaste,
+          })
+        );
+        await new Promise((r) => setTimeout(r, 220));
+        const afterPaste = countAttachmentSignals();
+        if (afterPaste > beforeCount) {
+          highlightElement(editable, 'Imagem colada no Flow!');
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'paste',
+            fileName,
+            message: 'Imagem do produto colada diretamente no editor do Flow.',
+          };
+        }
+      } catch {
+        /* segue para drag & drop */
+      }
+    }
+
+    // 3. Dispara Drag & Drop na área do compositor / dropzone
+    const dropTarget =
+      editable?.closest('[role="region"], form, [data-testid*="drop"], [class*="drop"], div') ||
+      editable ||
+      document.querySelector('main') ||
+      document.body;
+
+    if (dropTarget) {
+      try {
+        const dtDrop = new DataTransfer();
+        dtDrop.items.add(file);
+        for (const evType of ['dragenter', 'dragover', 'drop']) {
+          dropTarget.dispatchEvent(
+            new DragEvent(evType, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              dataTransfer: dtDrop,
+            })
+          );
+        }
+        await new Promise((r) => setTimeout(r, 240));
+        const afterDrop = countAttachmentSignals();
+        if (afterDrop > beforeCount) {
+          highlightElement(dropTarget, 'Imagem solta no Flow!');
+          return {
+            ok: true,
+            attached: true,
+            previewDetected: true,
+            method: 'drop',
+            fileName,
+            message: 'Imagem do produto entregue no Flow via arrastar e soltar.',
+          };
+        }
+      } catch {
+        /* sem sucesso visual confirmado */
+      }
+    }
+
+    const hadTarget = Boolean(editable || fileInputs.length > 0);
+    return {
+      ok: hadTarget,
+      attached: hadTarget && fileInputs.some((fi) => fi.files && fi.files.length > 0),
+      previewDetected: false,
+      method: fileInputs.length > 0 ? 'file_input_unconfirmed' : editable ? 'drop_unconfirmed' : 'none',
+      fileName,
+      message: hadTarget
+        ? 'Arquivo de imagem enviado ao campo do Flow (confira a miniatura ou arraste o arquivo baixado se necessário).'
+        : 'Editor de projeto do Flow ainda não está aberto para receber a imagem.',
+    };
   }
 
   async function executeLegacyDomAction(payload) {
@@ -806,6 +1138,20 @@
 
     if (msg?.type === 'ORBIEX_EXECUTE_GROUNDED') {
       executeGroundedAction(msg.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+      return true;
+    }
+
+    if (msg?.type === 'ORBIEX_FAST_ACTION') {
+      executeFastLocalAction(msg.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, tryVision: true, error: err?.message || String(err) }));
+      return true;
+    }
+
+    if (msg?.type === 'ORBIEX_ATTACH_IMAGE') {
+      attachImageToPage(msg.payload)
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
       return true;

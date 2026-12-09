@@ -106,7 +106,7 @@ function variationBlock(avoid) {
 
 async function callGeminiJSON(systemPrompt, userTextRaw, geminiKey, imageDataUrl, avoid) {
   const userText = userTextRaw + variationBlock(avoid);
-  const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+  const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
   const parts = [];
 
   const sanitizedImg = sanitizeBase64ImageDataUrl(imageDataUrl);
@@ -127,7 +127,7 @@ async function callGeminiJSON(systemPrompt, userTextRaw, geminiKey, imageDataUrl
           generationConfig: {
             temperature: 0.95,
             responseMimeType: 'application/json',
-            thinkingConfig: { thinkingBudget: 0 },
+            thinkingConfig: { thinkingLevel: 'minimal' },
             maxOutputTokens: 1200,
           },
         }),
@@ -437,9 +437,9 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
       if (cached) return res.status(200).json(cached);
     }
 
-    // 1. Tentar Google Gemini (Lite econômico primeiro)
+    // 1. Tentar Google Gemini (3.1 Flash-Lite econômico primeiro)
     if (geminiKey && (clientProvider === 'gemini' || !clientProvider || clientProvider === 'native')) {
-      const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+      const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
 
       const geminiContents = cleanHistory.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
@@ -464,7 +464,7 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
               },
               generationConfig: {
                 temperature: 0.85,
-                thinkingConfig: { thinkingBudget: 0 },
+                thinkingConfig: { thinkingLevel: 'minimal' },
                 maxOutputTokens: 1100,
               },
             }),

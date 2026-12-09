@@ -207,11 +207,11 @@ module.exports = async function handler(req, res) {
     const groqKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.GROQ_API_KEY;
     const openAiKey = (guard.isUserOwnedKey ? clientApiKey : '') || process.env.OPENAI_API_KEY;
 
-    // 1. Tentar Google Gemini (Lite econômico por padrão; Flash no modo Pro)
+    // 1. Tentar Google Gemini (3.1 Flash-Lite econômico por padrão; 3.5 Flash no modo Pro)
     if (geminiKey && (clientProvider === 'gemini' || !clientProvider || clientProvider === 'native')) {
       const candidateModels = isPro
-        ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
-        : ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+        ? ['gemini-3.5-flash', 'gemini-3.1-flash-lite']
+        : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
 
       const geminiContents = trimmedHistory.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
@@ -249,7 +249,7 @@ module.exports = async function handler(req, res) {
               },
               generationConfig: {
                 temperature: isPro ? 0.75 : 0.7,
-                thinkingConfig: { thinkingBudget: 0 },
+                thinkingConfig: { thinkingLevel: 'minimal' },
                 maxOutputTokens: voice ? 220 : isPro ? 1200 : 650,
               },
             }),

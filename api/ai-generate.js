@@ -17,11 +17,11 @@ const {
   setCachedAiResponse,
 } = require('./_ai-guard.js');
 
-const LITE_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
-const DEEP_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const LITE_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+const DEEP_MODELS = ['gemini-3.5-flash', 'gemini-3.1-flash-lite'];
 
 /**
- * Executa chamada JSON no Gemini com timeout explícito e thinkingBudget: 0 para resposta ultrarrápida.
+ * Executa chamada JSON no Gemini com timeout explícito e thinkingLevel minimal para resposta ultrarrápida e econômica.
  */
 async function callGeminiJson({
   key,
@@ -36,7 +36,7 @@ async function callGeminiJson({
   if (!key) return null;
   const mergedGenConfig = {
     responseMimeType: 'application/json',
-    thinkingConfig: { thinkingBudget: 0 },
+    thinkingConfig: { thinkingLevel: 'minimal' },
     ...generationConfig,
   };
 
@@ -418,7 +418,7 @@ ${String(format).slice(0, 1400)}`;
           topP: 0.92,
           responseMimeType: 'application/json',
           maxOutputTokens: 1800,
-          thinkingConfig: { thinkingBudget: 0 },
+          thinkingConfig: { thinkingLevel: 'minimal' },
         },
         timeoutMs: 22000,
         label: 'deep_audit',
@@ -500,7 +500,7 @@ Retorne APENAS JSON: {"uid": number | null, "xPct": number, "yPct": number, "sub
           topP: 0.85,
           responseMimeType: 'application/json',
           maxOutputTokens: 160,
-          thinkingConfig: { thinkingBudget: 0 },
+          thinkingConfig: { thinkingLevel: 'minimal' },
         },
         timeoutMs: 7500,
         validate: (parsed) => parsed.uid !== undefined || typeof parsed.xPct === 'number',
@@ -555,7 +555,7 @@ ${String(format).slice(0, 1200)}`;
         topP: 0.95,
         responseMimeType: 'application/json',
         maxOutputTokens: 1400,
-        thinkingConfig: { thinkingBudget: 0 },
+        thinkingConfig: { thinkingLevel: 'minimal' },
       },
       timeoutMs: 22000,
       label: 'ai-generate',

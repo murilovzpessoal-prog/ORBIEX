@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V251__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V26__) return;
+  window.__ORBIEX_COPILOT_AGENT_V26__ = true;
   window.__ORBIEX_COPILOT_AGENT_V251__ = true;
   window.__ORBIEX_COPILOT_AGENT_V25__ = true;
   window.__ORBIEX_COPILOT_AGENT_V2__ = true;
@@ -367,7 +368,7 @@
       'width:7px;height:7px;border-radius:50%;background:radial-gradient(circle,#fff3c4 0%,#d4af37 70%);box-shadow:0 0 10px #d4af37;flex-shrink:0;';
 
     const label = document.createElement('span');
-    label.textContent = 'Orbiex Copilot v2.5';
+    label.textContent = 'Orbiex Copilot v2.6';
     hudBadgeTextEl = label;
 
     wrap.appendChild(dot);
@@ -389,7 +390,7 @@
     if (!hudBadgeTextEl) return;
     hudBadgeTextEl.textContent = text;
     setTimeout(() => {
-      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.5';
+      if (hudBadgeTextEl) hudBadgeTextEl.textContent = 'Orbiex Copilot v2.6';
     }, 3200);
   }
 

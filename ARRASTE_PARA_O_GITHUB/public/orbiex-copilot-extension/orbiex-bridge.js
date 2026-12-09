@@ -3,8 +3,9 @@
  * Canal dedicado v25 (e compatibilidade v24/v23/legado) garante isolamento total mesmo se versões antigas existirem no Chrome.
  */
 (function () {
-  const EXT_VERSION = '2.5.1';
-  if (window.__ORBIEX_BRIDGE_V25__ === EXT_VERSION) return;
+  const EXT_VERSION = '2.6.0';
+  if (window.__ORBIEX_BRIDGE_V26__ === EXT_VERSION) return;
+  window.__ORBIEX_BRIDGE_V26__ = EXT_VERSION;
   window.__ORBIEX_BRIDGE_V25__ = EXT_VERSION;
   window.__ORBIEX_BRIDGE_V24__ = EXT_VERSION;
   window.__ORBIEX_BRIDGE_V23__ = EXT_VERSION;
@@ -26,6 +27,7 @@
         document.documentElement.setAttribute('data-orbiex-copilot-v23', EXT_VERSION);
         document.documentElement.setAttribute('data-orbiex-copilot-v24', EXT_VERSION);
         document.documentElement.setAttribute('data-orbiex-copilot-v25', EXT_VERSION);
+        document.documentElement.setAttribute('data-orbiex-copilot-v26', EXT_VERSION);
       }
       window.dispatchEvent(
         new CustomEvent('orbiex-copilot:ready', { detail: { version: EXT_VERSION } })
@@ -55,13 +57,16 @@
     const data = event.data;
     if (!data) return;
 
+    const isV26 = data.source === 'orbiex-web-cmd-v26';
     const isV25 = data.source === 'orbiex-web-cmd-v25';
     const isV24 = data.source === 'orbiex-web-cmd-v24';
     const isV23 = data.source === 'orbiex-web-cmd-v23';
     const isLegacy = data.source === 'orbiex-web-cmd';
-    if (!isV25 && !isV24 && !isV23 && !isLegacy) return;
+    if (!isV26 && !isV25 && !isV24 && !isV23 && !isLegacy) return;
 
-    const sourceOut = isV25
+    const sourceOut = isV26
+      ? 'orbiex-ext-res-v26'
+      : isV25
       ? 'orbiex-ext-res-v25'
       : isV24
       ? 'orbiex-ext-res-v24'

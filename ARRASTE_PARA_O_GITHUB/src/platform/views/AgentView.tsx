@@ -719,10 +719,10 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
               onClick={openCopilotInstallModal}
               title={
                 copilotInfo.isLatest
-                  ? 'Copilot v2.5.1 (Modo Turbo + Abertura Instantânea) Conectado'
+                  ? 'Copilot v2.6 (Downloads + Modo Turbo + Abertura Instantânea) Conectado'
                   : copilotInfo.installed
-                  ? 'Atualizar Extensão para Copilot v2.5.1'
-                  : 'Baixar e ativar Extensão Orbiex Copilot v2.5.1'
+                  ? 'Atualizar Extensão para Copilot v2.6'
+                  : 'Baixar e ativar Extensão Orbiex Copilot v2.6'
               }
               className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
                 copilotInfo.isLatest
@@ -735,9 +735,9 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
               <Puzzle size={13} />
               <span className="hidden md:inline">
                 {copilotInfo.isLatest
-                  ? 'Copilot v2.5.1 Ativo'
+                  ? 'Copilot v2.6 Ativo'
                   : copilotInfo.installed
-                  ? 'Atualizar Copilot v2.5.1'
+                  ? 'Atualizar Copilot v2.6'
                   : 'Extensão Copilot'}
               </span>
             </button>

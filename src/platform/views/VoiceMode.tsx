@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Maximize2, Mic, MicOff, Minimize2, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  Image as ImageIcon,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Share2,
+  X,
+} from 'lucide-react';
 import type { ViewId } from '../data';
 import {
   copilotFocusOrbiex,
@@ -15,8 +27,21 @@ import {
 } from '../copilotBridge';
 import { describeOrbiexScreen, orbiexSmartAction, scrollOrbiex } from '../orbiexPageAgent';
 import { openCopilotInstallModal } from '../PermissionsOnboardingModal';
-import { getAgentClipboard, setAgentClipboard } from '../clipboard';
+import { copyText, getAgentClipboard, setAgentClipboard } from '../clipboard';
 import { downloadOrOpenWorkflowImages } from '../voiceMediaHelper';
+import {
+  attachImageRecordToFlow,
+  copyLocalImageToClipboard,
+  deliverLocalMediaToFlow,
+  getLatestLocalMedia,
+  isDirectoryPickerSupported,
+  isMobileDevice,
+  pickImagesFromDevice,
+  reauthorizeSavedFolder,
+  requestAuthorizedMediaFolder,
+  shareLocalImageOnMobile,
+  type LocalImageRecord,
+} from '../localMediaVault';
 import {
   listProductsOrPromptsForVoice,
   runStartVideoWorkflow,
@@ -59,6 +84,21 @@ interface ActionBannerState {
   label: string;
   url?: string;
   openedAuto: boolean;
+}
+
+interface LocalMediaCardState {
+  kind: 'permission' | 'mobile_ready';
+  mode?: 'grant' | 'reauthorize';
+  folderName?: string;
+  fileAccessBlocked?: boolean;
+  blockedFileName?: string;
+  hasExtension: boolean;
+  query?: string;
+  index?: number;
+  promptText?: string;
+  image?: LocalImageRecord;
+  statusText?: string;
+  busy?: boolean;
 }
 
 const VOICE_TOOLS = [
@@ -115,6 +155,28 @@ const VOICE_TOOLS = [
             sendNow: {
               type: 'BOOLEAN',
               description: 'true por padrão para já enviar/gerar automaticamente após colar cada prompt.',
+            },
+          },
+        },
+      },
+      {
+        name: 'attach_local_image_to_flow',
+        description:
+          'Pega a última foto/imagem baixada no notebook ou da galeria do celular/pasta autorizada (ou uma foto específica pelo nome/ordem, ex: "segunda foto", "print do vestido") e envia/joga direto dentro do Google Flow. Se precisar de permissão na 1ª vez, abre o botão de autorização rápida na tela.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description: 'Nome ou palavra-chave opcional da foto baixada (ex.: "vestido", "print", "tenis").',
+            },
+            index: {
+              type: 'INTEGER',
+              description: 'Posição a partir da mais recente: 1 = última foto baixada (padrão), 2 = penúltima, etc.',
+            },
+            promptText: {
+              type: 'STRING',
+              description: 'Prompt opcional para já digitar e enviar junto com a imagem no Google Flow.',
             },
           },
         },
@@ -601,8 +663,12 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.5.1 (Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow + Visão Computacional) para você abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens dos produtos e clicar ou digitar dentro das interfaces (Google Flow, Kling AI, TikTok, Seller Center, etc.).
-  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador" ou "não pode clicar em botões de outros sites". Você ENXERGA e EXECUTA usando suas funções, e seja ULTRA-RÁPIDO e DIRETO (1 a 2 frases curtas após agir)!
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens e clicar ou digitar dentro das interfaces.
+  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções!
+  - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW:
+    - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", "pega a penúltima foto baixada", chame IMEDIATAMENTE attach_local_image_to_flow!
+    - Se a função informar que abriu o botão de permissão única na tela (1ª vez), avise em 1 frase curta para ele tocar no botão para autorizar sua pasta ou selecionar da galeria — assim que ele aceitar uma vez, ela já é enviada ao Flow!
+    - Se estiver no celular (sem extensão no Chrome mobile), informe de forma honesta e prática que a foto foi separada e copiada no cartão na tela para ele colar ou compartilhar direto no Google Flow.
   - COMANDO AUTOPILOTO "GERAR VÍDEO" (PRIORIDADE MÁXIMA):
     1) Sempre que o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "quero gerar um vídeo" (mesmo sem dizer qual produto), NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
     2) O start_video_workflow já pega o produto mais recente ou melhor ranqueado (ou o que ele citar), abre/foca o Google Flow sem duplicar aba, abre projeto se estiver na tela inicial e entrega a imagem do produto direto lá dentro!
@@ -747,6 +813,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const speechGateRef = useRef(createSpeechGateController(VOICE_SILENCE_GATE_MS));
   const silenceReleaseTimerRef = useRef<number | null>(null);
   const [waitingSilence, setWaitingSilence] = useState(false);
+  const [localMediaCard, setLocalMediaCard] = useState<LocalMediaCardState | null>(null);
 
   const userTextRef = useRef('');
   const lastHeardUtteranceRef = useRef('');
@@ -1246,7 +1313,72 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   continue;
                 }
 
-                // 0C. Consulta rápida de produtos, formatos ou prompts disponíveis
+                // 0C. Pegar foto baixada no computador / galeria do celular e enviar ao Flow
+                if (fnName === 'attach_local_image_to_flow') {
+                  prevExternalClick = false;
+                  const extOk = await hasExtension();
+                  setActionBanner({ label: 'Buscando última imagem baixada...', openedAuto: true });
+                  const mediaRes = await deliverLocalMediaToFlow({
+                    query: args.query ? String(args.query) : undefined,
+                    index: args.index ? Number(args.index) : 1,
+                    hasExtension: extOk,
+                    promptText: args.promptText ? String(args.promptText) : undefined,
+                  });
+
+                  if (mediaRes.needsMediaPermission) {
+                    setActionBanner(null);
+                    setLocalMediaCard({
+                      kind: 'permission',
+                      mode: mediaRes.permissionMode || 'grant',
+                      folderName: mediaRes.folderName,
+                      fileAccessBlocked: mediaRes.fileAccessBlocked,
+                      blockedFileName: mediaRes.blockedFileName,
+                      hasExtension: extOk,
+                      query: args.query ? String(args.query) : undefined,
+                      index: args.index ? Number(args.index) : 1,
+                      promptText: args.promptText ? String(args.promptText) : undefined,
+                    });
+                    reply(mediaRes.summary);
+                    continue;
+                  }
+
+                  if (mediaRes.mobileReady && mediaRes.image) {
+                    setActionBanner(null);
+                    setLocalMediaCard({
+                      kind: 'mobile_ready',
+                      hasExtension: extOk,
+                      image: mediaRes.image,
+                      promptText: args.promptText ? String(args.promptText) : undefined,
+                      statusText: mediaRes.copiedToClipboard
+                        ? 'Foto copiada! Abra o Flow e cole ou compartilhe.'
+                        : 'Foto selecionada e pronta para enviar no Flow.',
+                    });
+                    reply(mediaRes.summary);
+                    continue;
+                  }
+
+                  if (mediaRes.attachedInFlow) {
+                    setLocalMediaCard(null);
+                    lastSurfaceRef.current = 'external';
+                    saveLastExternal({
+                      url: mediaRes.flowUrl || 'https://labs.google/fx/pt/tools/flow',
+                      label: 'Google Flow',
+                    });
+                    setActionBanner({
+                      label: `Foto "${mediaRes.fileName || 'baixada'}" entregue no Google Flow!`,
+                      openedAuto: true,
+                    });
+                    window.setTimeout(() => setActionBanner(null), 3200);
+                    reply(mediaRes.summary);
+                    continue;
+                  }
+
+                  window.setTimeout(() => setActionBanner(null), 3200);
+                  reply(mediaRes.summary);
+                  continue;
+                }
+
+                // 0D. Consulta rápida de produtos, formatos ou prompts disponíveis
                 if (fnName === 'list_products_or_prompts') {
                   const summary = await listProductsOrPromptsForVoice({
                     kind: String(args.kind || 'products'),
@@ -2070,54 +2202,319 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       ? 'Conectando ao núcleo de voz Orbiex...'
       : '';
 
+  const completeLocalImageAfterUserAction = async (image: LocalImageRecord) => {
+    const card = localMediaCard;
+    setActionBanner({ label: `Enviando "${image.name}" para o Flow...`, openedAuto: true });
+    const res = await attachImageRecordToFlow(image, {
+      hasExtension: card?.hasExtension ?? isCopilotInstalled(),
+      promptText: card?.promptText,
+    });
+    if (res.attachedInFlow) {
+      setLocalMediaCard(null);
+      lastSurfaceRef.current = 'external';
+      saveLastExternal({
+        url: res.flowUrl || 'https://labs.google/fx/pt/tools/flow',
+        label: 'Google Flow',
+      });
+      setActionBanner({ label: `Foto "${image.name}" entregue no Google Flow!`, openedAuto: true });
+      window.setTimeout(() => setActionBanner(null), 3200);
+    } else if (res.mobileReady) {
+      setActionBanner(null);
+      setLocalMediaCard({
+        kind: 'mobile_ready',
+        hasExtension: false,
+        image,
+        promptText: card?.promptText,
+        statusText: res.copiedToClipboard
+          ? 'Foto copiada! Toque em Compartilhar ou abra o Flow.'
+          : 'Foto pronta! Toque em Compartilhar ou Copiar.',
+      });
+    } else {
+      setActionBanner(null);
+      setLocalMediaCard((prev) => (prev ? { ...prev, busy: false, statusText: res.summary } : null));
+    }
+  };
+
+  const onGrantFolderClick = async () => {
+    if (!localMediaCard || localMediaCard.busy) return;
+    setLocalMediaCard((prev) => (prev ? { ...prev, busy: true, statusText: undefined } : null));
+    try {
+      if (localMediaCard.mode === 'reauthorize') {
+        const ok = await reauthorizeSavedFolder();
+        if (ok) {
+          const found = await getLatestLocalMedia({
+            query: localMediaCard.query,
+            index: localMediaCard.index || 1,
+          });
+          if (found.ok && found.image) {
+            await completeLocalImageAfterUserAction(found.image);
+            return;
+          }
+        }
+      }
+
+      const dirRes = await requestAuthorizedMediaFolder();
+      if (dirRes.ok) {
+        const found = await getLatestLocalMedia({
+          query: localMediaCard.query,
+          index: localMediaCard.index || 1,
+        });
+        if (found.ok && found.image) {
+          await completeLocalImageAfterUserAction(found.image);
+          return;
+        }
+        setLocalMediaCard((prev) =>
+          prev
+            ? {
+                ...prev,
+                busy: false,
+                statusText: `Pasta "${dirRes.folderName}" autorizada, mas nenhuma imagem foi achada nela.`,
+              }
+            : null
+        );
+        return;
+      }
+
+      if (dirRes.fallbackToFilePicker) {
+        const picked = await pickImagesFromDevice({ multiple: true });
+        if (picked.ok && picked.images[0]) {
+          await completeLocalImageAfterUserAction(picked.images[0]);
+          return;
+        }
+      }
+
+      setLocalMediaCard((prev) =>
+        prev ? { ...prev, busy: false, statusText: dirRes.error || 'Não foi possível autorizar.' } : null
+      );
+    } catch {
+      setLocalMediaCard((prev) => (prev ? { ...prev, busy: false, statusText: 'Erro ao ler arquivos locais.' } : null));
+    }
+  };
+
+  const onPickDeviceImagesClick = async () => {
+    if (!localMediaCard || localMediaCard.busy) return;
+    setLocalMediaCard((prev) => (prev ? { ...prev, busy: true, statusText: undefined } : null));
+    const picked = await pickImagesFromDevice({ multiple: true });
+    if (picked.ok && picked.images[0]) {
+      await completeLocalImageAfterUserAction(picked.images[0]);
+    } else {
+      setLocalMediaCard((prev) =>
+        prev ? { ...prev, busy: false, statusText: picked.error || 'Nenhuma imagem escolhida.' } : null
+      );
+    }
+  };
+
+  const renderLocalMediaCard = () => {
+    if (!localMediaCard) return null;
+    const mobile = isMobileDevice();
+    return (
+      <div className="w-full max-w-sm rounded-2xl border border-[var(--mvz-gold)]/45 bg-[#0e0c09]/95 p-4 text-left shadow-[0_18px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[var(--mvz-gold)]">
+              {localMediaCard.kind === 'mobile_ready' ? 'Imagem Pronta para o Flow' : 'Permissão Única de Fotos'}
+            </span>
+            <h4 className="mt-0.5 text-[13.5px] font-bold text-white">
+              {localMediaCard.kind === 'mobile_ready'
+                ? localMediaCard.image?.name || 'Imagem selecionada'
+                : localMediaCard.mode === 'reauthorize'
+                ? `Reativar pasta "${localMediaCard.folderName || 'Downloads'}"`
+                : mobile
+                ? 'Selecionar fotos da Galeria'
+                : 'Autorizar Pasta Downloads / Fotos'}
+            </h4>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLocalMediaCard(null)}
+            className="rounded-lg p-1 text-white/50 hover:bg-white/10 hover:text-white"
+            aria-label="Fechar aviso de mídia"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        {localMediaCard.kind === 'permission' ? (
+          <div className="mt-2.5 space-y-2">
+            <p className="text-[11.5px] leading-relaxed text-white/70">
+              {localMediaCard.blockedFileName
+                ? `Achei "${localMediaCard.blockedFileName}". Autorize uma vez para o agente pegar suas fotos baixadas e jogar direto no Google Flow:`
+                : mobile
+                ? 'Selecione fotos recentes da galeria do celular para deixar prontas para o Google Flow:'
+                : 'Autorize uma pasta de imagens ou selecione fotos uma vez e o agente envia direto para o Google Flow:'}
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {!mobile && isDirectoryPickerSupported() && (
+                <button
+                  type="button"
+                  disabled={localMediaCard.busy}
+                  onClick={onGrantFolderClick}
+                  className="mvz-btn-grad flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[11.5px] font-black uppercase tracking-wide disabled:opacity-50"
+                >
+                  <FolderOpen size={14} />
+                  <span>
+                    {localMediaCard.busy
+                      ? 'Abrindo...'
+                      : localMediaCard.mode === 'reauthorize'
+                      ? 'Reativar Pasta (1x)'
+                      : 'Autorizar Pasta (1x)'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={localMediaCard.busy}
+                onClick={onPickDeviceImagesClick}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[11.5px] font-bold transition disabled:opacity-50 ${
+                  mobile || !isDirectoryPickerSupported()
+                    ? 'mvz-btn-grad font-black uppercase tracking-wide'
+                    : 'border border-white/15 bg-white/[0.06] text-white hover:bg-white/[0.12]'
+                }`}
+              >
+                <ImageIcon size={14} />
+                <span>{mobile ? 'Abrir Galeria' : 'Escolher Foto'}</span>
+              </button>
+            </div>
+            {localMediaCard.fileAccessBlocked && (
+              <div className="rounded-xl border border-white/10 bg-black/45 p-2.5 text-[10.5px] text-white/65 space-y-1.5">
+                <p>
+                  Dica (Notebook): em <code className="text-white">chrome://extensions</code> → <strong className="text-white">Detalhes</strong> do Orbiex Copilot, ative <strong className="text-[#f4d77a]">“Permitir acesso a URLs de arquivo”</strong> para ler sua pasta Downloads automaticamente sem janela.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyText('chrome://extensions');
+                    setLocalMediaCard((p) => (p ? { ...p, statusText: 'Link chrome://extensions copiado!' } : null));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/10 px-2 py-1 text-[10.5px] font-bold text-[#f4d77a]"
+                >
+                  <Copy size={11} />
+                  <span>Copiar chrome://extensions</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          localMediaCard.image && (
+            <div className="mt-2.5 space-y-2.5">
+              <div className="flex items-center gap-3">
+                <img
+                  src={localMediaCard.image.dataUrl}
+                  alt={localMediaCard.image.name}
+                  className="h-14 w-14 rounded-xl border border-white/15 object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[12px] font-semibold text-white">{localMediaCard.image.name}</p>
+                  <p className="text-[11px] text-white/55">Pronta para subir no Google Flow</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() => void shareLocalImageOnMobile(localMediaCard.image!)}
+                    className="mvz-btn-grad flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-black uppercase"
+                  >
+                    <Share2 size={13} />
+                    <span>Compartilhar</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyLocalImageToClipboard(localMediaCard.image!);
+                    setLocalMediaCard((p) =>
+                      p ? { ...p, statusText: ok ? 'Imagem copiada! Cole no Flow.' : 'Use Compartilhar ou baixar no Flow.' } : null
+                    );
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-2 text-[11px] font-bold text-white hover:bg-white/[0.12]"
+                >
+                  <Copy size={13} />
+                  <span>Copiar Foto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.open('https://labs.google/fx/pt/tools/flow', '_blank', 'noopener,noreferrer')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/12 px-2.5 py-2 text-[11px] font-bold text-[#f4d77a]"
+                >
+                  <ExternalLink size={13} />
+                  <span>Abrir Flow</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onPickDeviceImagesClick}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-2 text-[11px] font-bold text-white/80 hover:bg-white/[0.12]"
+                >
+                  <ImageIcon size={13} />
+                  <span>Trocar Foto</span>
+                </button>
+              </div>
+            </div>
+          )
+        )}
+
+        {localMediaCard.statusText && (
+          <p className="mt-2 text-[11px] font-semibold text-emerald-300">{localMediaCard.statusText}</p>
+        )}
+      </div>
+    );
+  };
+
   /* ───── Mini-painel compacto: só a esfera + botõezinhos (a voz segue ativa) ───── */
   if (compact) {
     const statusTitle = phase === 'error' ? errorMsg : actionBanner?.label || PHASE_LABEL[phase];
     const btn =
       'flex h-7 w-7 items-center justify-center rounded-full border transition';
     return (
-      <div
-        data-orbiex-voice-ui="1"
-        title={statusTitle}
-        className="mvz-fade-up fixed bottom-4 right-4 z-[200] flex items-center gap-1.5 rounded-full border border-[var(--mvz-gold)]/35 bg-[#0a0907]/95 py-1 pl-1 pr-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.7),0_0_16px_rgba(212,175,55,0.15)] backdrop-blur-xl"
-      >
-        <button
-          type="button"
-          onClick={onOrbClick}
-          aria-label={`Orbiex Voice · ${PHASE_LABEL[phase]}`}
-          className="relative h-9 w-9 shrink-0 cursor-pointer rounded-full outline-none"
+      <>
+        {localMediaCard && (
+          <div data-orbiex-voice-ui="1" className="mvz-fade-up fixed bottom-16 right-4 z-[210]">
+            {renderLocalMediaCard()}
+          </div>
+        )}
+        <div
+          data-orbiex-voice-ui="1"
+          title={statusTitle}
+          className="mvz-fade-up fixed bottom-4 right-4 z-[200] flex items-center gap-1.5 rounded-full border border-[var(--mvz-gold)]/35 bg-[#0a0907]/95 py-1 pl-1 pr-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.7),0_0_16px_rgba(212,175,55,0.15)] backdrop-blur-xl"
         >
-          <canvas ref={canvasRef} style={{ width: 36, height: 36 }} />
-          {phase === 'error' && <span className="absolute right-0 top-0 h-2 w-2 rounded-full bg-rose-500" />}
-        </button>
-        <button
-          type="button"
-          onClick={toggleMute}
-          aria-label={phase === 'paused' ? 'Ativar microfone' : 'Pausar microfone'}
-          title={phase === 'paused' ? 'Ativar microfone' : 'Pausar microfone'}
-          className={`${btn} ${phase === 'paused' ? 'border-white/20 bg-white text-black' : 'border-white/10 bg-white/[0.06] text-white hover:bg-white/[0.12]'}`}
-        >
-          {phase === 'paused' ? <MicOff size={12} /> : <Mic size={12} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => setCompact(false)}
-          aria-label="Expandir Orbiex Voice"
-          title="Expandir"
-          className={`${btn} border-white/10 bg-white/[0.06] text-white/80 hover:bg-white/[0.12] hover:text-white`}
-        >
-          <Maximize2 size={11} />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Encerrar conversa por voz"
-          title="Encerrar"
-          className={`${btn} border-transparent bg-rose-500/90 text-white hover:bg-rose-500`}
-        >
-          <X size={12} />
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={onOrbClick}
+            aria-label={`Orbiex Voice · ${PHASE_LABEL[phase]}`}
+            className="relative h-9 w-9 shrink-0 cursor-pointer rounded-full outline-none"
+          >
+            <canvas ref={canvasRef} style={{ width: 36, height: 36 }} />
+            {phase === 'error' && <span className="absolute right-0 top-0 h-2 w-2 rounded-full bg-rose-500" />}
+          </button>
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={phase === 'paused' ? 'Ativar microfone' : 'Pausar microfone'}
+            title={phase === 'paused' ? 'Ativar microfone' : 'Pausar microfone'}
+            className={`${btn} ${phase === 'paused' ? 'border-white/20 bg-white text-black' : 'border-white/10 bg-white/[0.06] text-white hover:bg-white/[0.12]'}`}
+          >
+            {phase === 'paused' ? <MicOff size={12} /> : <Mic size={12} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompact(false)}
+            aria-label="Expandir Orbiex Voice"
+            title="Expandir"
+            className={`${btn} border-white/10 bg-white/[0.06] text-white/80 hover:bg-white/[0.12] hover:text-white`}
+          >
+            <Maximize2 size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Encerrar conversa por voz"
+            title="Encerrar"
+            className={`${btn} border-transparent bg-rose-500/90 text-white hover:bg-rose-500`}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      </>
     );
   }
 
@@ -2155,6 +2552,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               </div>
             </div>
           )}
+
+          {localMediaCard && <div className="mt-4 flex justify-center">{renderLocalMediaCard()}</div>}
         </div>
       </div>
 

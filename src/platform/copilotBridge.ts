@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.5.1';
+export const LATEST_COPILOT_VERSION = '2.6.0';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -76,6 +76,12 @@ export interface CopilotResult {
   hasPromptBox?: boolean;
   hasNewProjectButton?: boolean;
   newProjectLabel?: string;
+  needsLocalPermission?: boolean;
+  fileAccessBlocked?: boolean;
+  noDownloads?: boolean;
+  filePath?: string;
+  source?: string;
+  items?: Array<{ id: number; fileName: string; filePath: string; mime: string; startTime: string; fileSize: number }>;
 }
 
 export interface CopilotSmartActionInput {
@@ -95,7 +101,13 @@ let detectedVersion = '';
 let detectedV23Bridge = false;
 let detectedV24Bridge = false;
 let detectedV25Bridge = false;
+let detectedV26Bridge = false;
 const listeners = new Set<(info: { installed: boolean; version: string }) => void>();
+
+function hasV26DomAttr(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.documentElement?.getAttribute('data-orbiex-copilot-v26'));
+}
 
 function hasV25DomAttr(): boolean {
   if (typeof document === 'undefined') return false;
@@ -115,6 +127,7 @@ function hasV23DomAttr(): boolean {
 function getBestDomVersion(): string {
   if (typeof document === 'undefined') return '';
   return (
+    document.documentElement?.getAttribute('data-orbiex-copilot-v26') ||
     document.documentElement?.getAttribute('data-orbiex-copilot-v25') ||
     document.documentElement?.getAttribute('data-orbiex-copilot-v24') ||
     document.documentElement?.getAttribute('data-orbiex-copilot-v23') ||
@@ -134,13 +147,20 @@ function markInstalled(ver?: string) {
     detectedInstalled = true;
     changed = true;
   }
+  const dom26 =
+    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v26') || '' : '';
   const dom25 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v25') || '' : '';
   const dom24 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v24') || '' : '';
   const dom23 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v23') || '' : '';
-  if (dom25 || (ver && isVersionAtLeast(ver, '2.5.0'))) {
+  if (dom26 || (ver && isVersionAtLeast(ver, '2.6.0'))) {
+    detectedV26Bridge = true;
+    detectedV25Bridge = true;
+    detectedV24Bridge = true;
+    detectedV23Bridge = true;
+  } else if (dom25 || (ver && isVersionAtLeast(ver, '2.5.0'))) {
     detectedV25Bridge = true;
     detectedV24Bridge = true;
     detectedV23Bridge = true;
@@ -150,8 +170,8 @@ function markInstalled(ver?: string) {
   } else if (dom23 || (ver && isVersionAtLeast(ver, '2.3.0'))) {
     detectedV23Bridge = true;
   }
-  const candidate = dom25 || dom24 || dom23 || ver || '';
-  // Nunca faz downgrade de versão se uma extensão antiga responder junto com a v2.5 no Chrome
+  const candidate = dom26 || dom25 || dom24 || dom23 || ver || '';
+  // Nunca faz downgrade de versão se uma extensão antiga responder junto com a v2.6 no Chrome
   if (candidate && candidate !== detectedVersion && (!detectedVersion || isVersionAtLeast(candidate, detectedVersion))) {
     detectedVersion = candidate;
     changed = true;
@@ -160,13 +180,15 @@ function markInstalled(ver?: string) {
 }
 
 if (typeof window !== 'undefined') {
+  const attr26 = document.documentElement?.getAttribute('data-orbiex-copilot-v26');
   const attr25 = document.documentElement?.getAttribute('data-orbiex-copilot-v25');
   const attr24 = document.documentElement?.getAttribute('data-orbiex-copilot-v24');
   const attr23 = document.documentElement?.getAttribute('data-orbiex-copilot-v23');
-  const attr = attr25 || attr24 || attr23 || document.documentElement?.getAttribute('data-orbiex-copilot');
-  if (attr25) detectedV25Bridge = true;
-  if (attr24 || attr25) detectedV24Bridge = true;
-  if (attr23 || attr24 || attr25) detectedV23Bridge = true;
+  const attr = attr26 || attr25 || attr24 || attr23 || document.documentElement?.getAttribute('data-orbiex-copilot');
+  if (attr26) detectedV26Bridge = true;
+  if (attr25 || attr26) detectedV25Bridge = true;
+  if (attr24 || attr25 || attr26) detectedV24Bridge = true;
+  if (attr23 || attr24 || attr25 || attr26) detectedV23Bridge = true;
   if (attr) {
     detectedInstalled = true;
     detectedVersion = attr;
@@ -189,14 +211,20 @@ if (typeof window !== 'undefined') {
     }
 
     if (
-      (data.source === 'orbiex-ext-res-v25' ||
+      (data.source === 'orbiex-ext-res-v26' ||
+        data.source === 'orbiex-ext-res-v25' ||
         data.source === 'orbiex-ext-res-v24' ||
         data.source === 'orbiex-ext-res-v23' ||
         data.source === 'orbiex-ext-res') &&
       data.reqId
     ) {
       const res: CopilotResult = data.result || { ok: false };
-      if (data.source === 'orbiex-ext-res-v25') {
+      if (data.source === 'orbiex-ext-res-v26') {
+        detectedV26Bridge = true;
+        detectedV25Bridge = true;
+        detectedV24Bridge = true;
+        detectedV23Bridge = true;
+      } else if (data.source === 'orbiex-ext-res-v25') {
         detectedV25Bridge = true;
         detectedV24Bridge = true;
         detectedV23Bridge = true;
@@ -227,13 +255,15 @@ export function isCopilotInstalled(): boolean {
 }
 
 export function getCopilotVersion(): string {
+  const attr26 =
+    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v26') || '' : '';
   const attr25 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v25') || '' : '';
   const attr24 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v24') || '' : '';
   const attr23 =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-orbiex-copilot-v23') || '' : '';
-  if (attr25 || attr24 || attr23) markInstalled(attr25 || attr24 || attr23);
+  if (attr26 || attr25 || attr24 || attr23) markInstalled(attr26 || attr25 || attr24 || attr23);
   if (detectedVersion) return detectedVersion;
   const attr = getBestDomVersion();
   if (attr) {
@@ -263,16 +293,23 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
       resolve(res);
     });
 
+    const useV26 =
+      detectedV26Bridge ||
+      hasV26DomAttr() ||
+      (detectedVersion ? isVersionAtLeast(detectedVersion, '2.6.0') : false);
     const useV25 =
-      detectedV25Bridge ||
-      hasV25DomAttr() ||
-      (detectedVersion ? isVersionAtLeast(detectedVersion, '2.5.0') : false);
+      !useV26 &&
+      (detectedV25Bridge ||
+        hasV25DomAttr() ||
+        (detectedVersion ? isVersionAtLeast(detectedVersion, '2.5.0') : false));
     const useV24 =
+      !useV26 &&
       !useV25 &&
       (detectedV24Bridge ||
         hasV24DomAttr() ||
         (detectedVersion ? isVersionAtLeast(detectedVersion, '2.4.0') : false));
     const useV23 =
+      !useV26 &&
       !useV25 &&
       !useV24 &&
       (detectedV23Bridge ||
@@ -281,7 +318,9 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
 
     window.postMessage(
       {
-        source: useV25
+        source: useV26
+          ? 'orbiex-web-cmd-v26'
+          : useV25
           ? 'orbiex-web-cmd-v25'
           : useV24
           ? 'orbiex-web-cmd-v24'
@@ -298,8 +337,11 @@ export function sendCopilotCommand(type: string, payload?: unknown, timeoutMs = 
 }
 
 export async function pingCopilot(): Promise<boolean> {
-  if (typeof window !== 'undefined' && !detectedV25Bridge && !hasV25DomAttr()) {
-    window.postMessage({ source: 'orbiex-web-cmd-v25', reqId: `probe25_${Date.now()}`, type: 'PING', payload: {} }, '*');
+  if (typeof window !== 'undefined' && !detectedV26Bridge && !hasV26DomAttr()) {
+    window.postMessage({ source: 'orbiex-web-cmd-v26', reqId: `probe26_${Date.now()}`, type: 'PING', payload: {} }, '*');
+    if (!detectedV25Bridge && !hasV25DomAttr()) {
+      window.postMessage({ source: 'orbiex-web-cmd-v25', reqId: `probe25_${Date.now()}`, type: 'PING', payload: {} }, '*');
+    }
     if (!detectedV24Bridge && !hasV24DomAttr()) {
       window.postMessage({ source: 'orbiex-web-cmd-v24', reqId: `probe24_${Date.now()}`, type: 'PING', payload: {} }, '*');
     }
@@ -730,8 +772,22 @@ export function copilotAttachImage(payload: {
   mimeType?: string;
   fileName?: string;
   promptFieldHint?: string;
+  preferFlow?: boolean;
+  openFlowIfMissing?: boolean;
 }): Promise<CopilotResult> {
-  return sendCopilotCommand('FETCH_AND_ATTACH_IMAGE', payload, 9500);
+  return sendCopilotCommand('FETCH_AND_ATTACH_IMAGE', payload, 11000);
+}
+
+export function copilotListRecentDownloads(): Promise<CopilotResult> {
+  return sendCopilotCommand('LIST_RECENT_DOWNLOADS', {}, 4500);
+}
+
+export function copilotAttachLatestDownload(payload?: {
+  query?: string;
+  index?: number;
+  openFlowIfMissing?: boolean;
+}): Promise<CopilotResult> {
+  return sendCopilotCommand('ATTACH_LATEST_DOWNLOAD', payload || {}, 12000);
 }
 
 /**

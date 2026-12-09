@@ -12,7 +12,8 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.5.1';
+const EXT_VERSION = '2.6.0';
+const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 
 function isOrbiexUrl(url = '') {
   return /https?:\/\/([a-z0-9-]+\.)?orbiex\.io/i.test(url) || /http:\/\/localhost:/i.test(url);
@@ -427,6 +428,159 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+function getBaseFilename(filePath = '') {
+  const clean = String(filePath || '').split(/[\\/]/).filter(Boolean).pop() || 'imagem-orbiex.jpg';
+  return clean;
+}
+
+function inferImageMime(filePath = '', fallback = 'image/jpeg') {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return fallback;
+}
+
+function isImageDownloadItem(item) {
+  if (!item || item.exists === false) return false;
+  if (item.state && item.state !== 'complete') return false;
+  const mime = String(item.mime || '').toLowerCase();
+  const fname = String(item.filename || '').toLowerCase();
+  const u = String(item.finalUrl || item.url || '').toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  if (/\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)(\?|#|$)/i.test(fname)) return true;
+  if (/\.(png|jpe?g|webp|gif|avif|bmp)(\?|#|$)/i.test(u)) return true;
+  return false;
+}
+
+function pathToFileUrl(localPath = '') {
+  let normalized = String(localPath || '').replace(/\\/g, '/').trim();
+  if (!normalized) return '';
+  if (!normalized.startsWith('/')) normalized = '/' + normalized;
+  return 'file://' + encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F');
+}
+
+function normalizeMatchText(s = '') {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function readDownloadItemBytes(item) {
+  const fileName = getBaseFilename(item.filename || item.url || 'imagem.jpg');
+  const fallbackMime = inferImageMime(item.filename || item.url, item.mime || 'image/jpeg');
+
+  // 1. Tenta ler o arquivo físico local via file:// (funciona quando "Permitir acesso a URLs de arquivo" está ligado ou permitido)
+  const fileUrl = pathToFileUrl(item.filename || '');
+  if (fileUrl) {
+    try {
+      const localResp = await fetch(fileUrl);
+      if (localResp.ok) {
+        const buf = await localResp.arrayBuffer();
+        if (buf.byteLength > 0) {
+          return {
+            ok: true,
+            base64Data: arrayBufferToBase64(buf),
+            mimeType: fallbackMime,
+            fileName,
+            source: 'local_file',
+          };
+        }
+      }
+    } catch {
+      /* segue para URL remota se file:// estiver bloqueado no Chrome */
+    }
+  }
+
+  // 2. Fallback direto via URL HTTP original (sem CORS graças ao host_permissions <all_urls>)
+  const remoteUrl = item.finalUrl || item.url || '';
+  if (/^https?:\/\//i.test(remoteUrl)) {
+    try {
+      const rResp = await fetch(remoteUrl);
+      if (rResp.ok) {
+        const ct = rResp.headers.get('content-type');
+        const mimeType = ct && ct.includes('image/') ? ct.split(';')[0].trim() : fallbackMime;
+        const buf = await rResp.arrayBuffer();
+        if (buf.byteLength > 0) {
+          return {
+            ok: true,
+            base64Data: arrayBufferToBase64(buf),
+            mimeType,
+            fileName,
+            source: 'download_url',
+          };
+        }
+      }
+    } catch {
+      /* URL expirada ou privada */
+    }
+  }
+
+  return {
+    ok: false,
+    fileAccessBlocked: true,
+    fileName,
+    filePath: item.filename || '',
+  };
+}
+
+async function ensureFlowTabAndProjectForAttach(openIfMissing = true) {
+  let tab = await findExistingServiceTab(FLOW_DEFAULT_URL, 'Google Flow');
+  if (tab?.id) {
+    await recordTab(tab, true);
+    await focusTabAndWindow(tab);
+    if (tab.status !== 'complete') {
+      await waitForTabComplete(tab.id, 5500);
+    }
+  } else if (openIfMissing) {
+    tab = await chrome.tabs.create({ url: FLOW_DEFAULT_URL, active: true });
+    if (tab?.id) {
+      lastControlledTabId = tab.id;
+      serviceTabMap.google_flow = tab.id;
+      await saveState();
+      await waitForTabComplete(tab.id, 8000);
+      try {
+        const updated = await chrome.tabs.get(tab.id);
+        if (updated) {
+          tab = updated;
+          await recordTab(updated, true);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  } else {
+    tab = await resolveTargetTab();
+  }
+
+  if (!tab || !tab.id) return null;
+
+  try {
+    const inspect = await sendToTabWithAutoInject(tab.id, {
+      type: 'ORBIEX_FAST_ACTION',
+      payload: { actionType: 'inspect_flow' },
+    });
+    if (inspect?.ok && !inspect.hasPromptBox && inspect.hasNewProjectButton) {
+      await sendToTabWithAutoInject(tab.id, {
+        type: 'ORBIEX_FAST_ACTION',
+        payload: { actionType: 'click', target: inspect.newProjectLabel || 'Novo projeto' },
+      });
+      await new Promise((r) => setTimeout(r, 420));
+    }
+  } catch {
+    /* segue com envio normal */
+  }
+  return tab;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     await ensureLoaded();
@@ -690,7 +844,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     if (type === 'FETCH_AND_ATTACH_IMAGE') {
-      const tab = await resolveTargetTab();
+      const tab = payload.preferFlow
+        ? await ensureFlowTabAndProjectForAttach(payload.openFlowIfMissing !== false)
+        : await resolveTargetTab();
       if (!tab || !tab.id) {
         return { ok: false, version: EXT_VERSION, error: 'Nenhuma aba externa aberta para receber a imagem.' };
       }
@@ -732,7 +888,102 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           promptFieldHint: payload.promptFieldHint || 'prompt',
         },
       });
-      return attachRes ? { ...attachRes, version: EXT_VERSION } : { ok: false, version: EXT_VERSION, error: 'Sem resposta ao anexar imagem.' };
+      return attachRes
+        ? { ...attachRes, url: tab.url, version: EXT_VERSION }
+        : { ok: false, version: EXT_VERSION, error: 'Sem resposta ao anexar imagem.' };
+    }
+
+    if (type === 'LIST_RECENT_DOWNLOADS') {
+      if (!chrome.downloads?.search) {
+        return { ok: false, version: EXT_VERSION, needsUpdate: true, error: 'Permissão downloads indisponível nesta extensão.' };
+      }
+      const rawItems = await chrome.downloads.search({ orderBy: ['-startTime'], limit: 40 });
+      const images = rawItems.filter(isImageDownloadItem).slice(0, 15).map((item) => ({
+        id: item.id,
+        fileName: getBaseFilename(item.filename || item.url),
+        filePath: item.filename || '',
+        mime: inferImageMime(item.filename, item.mime || 'image/jpeg'),
+        startTime: item.startTime || '',
+        fileSize: item.fileSize || 0,
+      }));
+      return { ok: true, version: EXT_VERSION, items: images };
+    }
+
+    if (type === 'ATTACH_LATEST_DOWNLOAD') {
+      if (!chrome.downloads?.search) {
+        return { ok: false, version: EXT_VERSION, needsLocalPermission: true, error: 'Permissão downloads ausente.' };
+      }
+      const rawItems = await chrome.downloads.search({ orderBy: ['-startTime'], limit: 40 });
+      const images = rawItems.filter(isImageDownloadItem);
+      if (!images.length) {
+        return {
+          ok: false,
+          version: EXT_VERSION,
+          needsLocalPermission: true,
+          noDownloads: true,
+          error: 'Não há nenhuma imagem recente no histórico de downloads do Chrome.',
+        };
+      }
+
+      let chosen = null;
+      const queryNorm = normalizeMatchText(payload.query || '');
+      const indexOneBased = Math.max(1, parseInt(String(payload.index || 1), 10) || 1);
+
+      if (queryNorm) {
+        const tokens = queryNorm.split(' ').filter((t) => t.length >= 2);
+        let bestScore = 0;
+        for (const it of images) {
+          const hay = normalizeMatchText(`${getBaseFilename(it.filename)} ${it.url}`);
+          let sc = hay.includes(queryNorm) ? 20 : 0;
+          for (const tok of tokens) {
+            if (hay.includes(tok)) sc += 5;
+          }
+          if (sc > bestScore) {
+            bestScore = sc;
+            chosen = it;
+          }
+        }
+      }
+      if (!chosen) {
+        chosen = images[indexOneBased - 1] || images[0];
+      }
+
+      const readRes = await readDownloadItemBytes(chosen);
+      if (!readRes.ok) {
+        return {
+          ok: false,
+          version: EXT_VERSION,
+          needsLocalPermission: true,
+          fileAccessBlocked: true,
+          fileName: readRes.fileName,
+          filePath: readRes.filePath,
+          error: `Localizei "${readRes.fileName}" nos seus downloads, mas o Chrome ainda precisa de permissão única para ler o arquivo local.`,
+        };
+      }
+
+      const tab = await ensureFlowTabAndProjectForAttach(payload.openFlowIfMissing !== false);
+      if (!tab || !tab.id) {
+        return { ok: false, version: EXT_VERSION, error: 'Não foi possível abrir nem localizar o Google Flow.' };
+      }
+
+      const attachRes = await sendToTabWithAutoInject(tab.id, {
+        type: 'ORBIEX_ATTACH_IMAGE',
+        payload: {
+          base64Data: readRes.base64Data,
+          mimeType: readRes.mimeType,
+          fileName: readRes.fileName,
+          promptFieldHint: 'prompt',
+        },
+      });
+      return attachRes
+        ? {
+            ...attachRes,
+            url: tab.url,
+            fileName: readRes.fileName,
+            source: readRes.source,
+            version: EXT_VERSION,
+          }
+        : { ok: false, version: EXT_VERSION, error: 'Sem resposta da aba ao anexar imagem baixada.' };
     }
 
     if (type === 'EXECUTE_GROUNDED') {

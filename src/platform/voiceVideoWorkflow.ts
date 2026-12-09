@@ -401,6 +401,26 @@ export function preparePromptForFlow(card: AdminPromptCard, _product?: WinningPr
   return `${base}\n\n[LANGUAGE RULE: If any spoken voice or dialogue appears, speak strictly in natural Brazilian Portuguese (pt-BR). NO English speech.]`;
 }
 
+/**
+ * Proteção estrita: se o usuário pediu apenas para ABRIR/VOLTAR ao Google Flow (sem pedir
+ * "gerar vídeo" nem pedir produto), NUNCA deve catar produto nem iniciar fluxo automático.
+ */
+export function shouldInterceptStartVideoAsOpenOnly(utteranceText?: string): boolean {
+  const n = normalizeWorkflowText(utteranceText || '');
+  if (!n) return false;
+
+  const hasExplicitVideoIntent =
+    /\b(gerar|gera|gerando|fazer|faz|fazendo|cria|criar|produzir|iniciar)\b.*\b(video|videos|criativo|anuncio)\b/.test(n) ||
+    /\b(video|videos)\b.*\b(produto|produtos|flow|tiktok)\b/.test(n) ||
+    /\b(pega|pegar|joga|jogar|manda|mandar|coloca|colocar|poe|por|envia|enviar|anexa|anexar|bota|botar)\b.*\b(produto|produtos|melhor produto|mais recente|catalogo)\b/.test(n);
+
+  if (hasExplicitVideoIntent) return false;
+
+  const wantsOpenOrFocusFlow =
+    /\b(abre|abrir|abra|vai|va|ir|entra|entrar|volta|voltar|retorna|retornar)\b.*\bflow\b|^(google\s*)?flow$/.test(n);
+  return wantsOpenOrFocusFlow;
+}
+
 async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; needsUpdate?: boolean; url?: string }> {
   const openRes = await copilotOpenTab(GOOGLE_FLOW_URL, {
     forceNewTab: false,
@@ -416,19 +436,28 @@ async function ensureFlowEditorReady(): Promise<{ ok: boolean; error?: string; n
     };
   }
 
-  const inspect = await copilotInspectFlow();
-  if (inspect.ok && !inspect.hasPromptBox && inspect.hasNewProjectButton) {
-    const clickProj = await copilotSmartAction({
-      actionType: 'click',
-      target: inspect.newProjectLabel || 'Novo projeto',
-      userInstruction: 'Clicar em Novo projeto no Google Flow para abrir o editor',
-    });
-    if (clickProj.ok) {
-      await new Promise((r) => setTimeout(r, 380));
+  const deadline = Date.now() + 4500;
+  let clickedNew = false;
+  let lastUrl = openRes.url || GOOGLE_FLOW_URL;
+
+  while (Date.now() < deadline) {
+    const inspect = await copilotInspectFlow();
+    if (inspect.url) lastUrl = inspect.url;
+    if (inspect.ok && (inspect.hasPromptBox || inspect.hasFileInput)) {
+      return { ok: true, url: lastUrl };
     }
+    if (!clickedNew && inspect.ok && inspect.hasNewProjectButton) {
+      clickedNew = true;
+      await copilotSmartAction({
+        actionType: 'click',
+        target: inspect.newProjectLabel || 'Novo projeto',
+        userInstruction: 'Clicar em Novo projeto no Google Flow para abrir o editor',
+      });
+    }
+    await new Promise((r) => setTimeout(r, 220));
   }
 
-  return { ok: true, url: inspect.url || openRes.url || GOOGLE_FLOW_URL };
+  return { ok: true, url: lastUrl };
 }
 
 export async function runVideoPromptsInFlow(opts: {
@@ -520,6 +549,8 @@ export async function runVideoPromptsInFlow(opts: {
         imageUrl: product.image,
         fileName,
         promptFieldHint: 'prompt',
+        preferFlow: true,
+        openFlowIfMissing: true,
       });
       if (attachRes.ok && attachRes.attached) {
         anyAttached = true;
@@ -625,6 +656,8 @@ export async function runStartVideoWorkflow(opts: {
     imageUrl: product.image,
     fileName,
     promptFieldHint: 'prompt',
+    preferFlow: true,
+    openFlowIfMissing: true,
   });
 
   let downloadedBackup = false;

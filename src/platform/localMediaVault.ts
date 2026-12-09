@@ -663,7 +663,20 @@ export async function deliverLocalMediaToFlow(opts: {
         attachedInFlow: true,
         fileName: dlRes.fileName,
         flowUrl: dlRes.url,
-        summary: `Peguei sua imagem baixada "${dlRes.fileName || 'recente'}" e já joguei direto dentro do Google Flow!`,
+        summary: dlRes.previewDetected
+          ? `Peguei sua imagem baixada "${dlRes.fileName || 'recente'}" e já joguei direto dentro do Google Flow!`
+          : dlRes.message || `Enviei "${dlRes.fileName || 'imagem'}" para o Google Flow!`,
+      };
+    }
+
+    if (dlRes.ok && !dlRes.attached) {
+      // Encontrou o download e o editor do Flow, enviou eventos mas não confirmou prévia visual: avisa de forma transparente
+      return {
+        ok: true,
+        attachedInFlow: true,
+        fileName: dlRes.fileName,
+        flowUrl: dlRes.url,
+        summary: dlRes.message || `Tentei anexar "${dlRes.fileName || 'imagem'}" no Google Flow (se a miniatura não aparecer, pressione Cmd+V / Ctrl+V no editor).`,
       };
     }
 

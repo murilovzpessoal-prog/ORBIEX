@@ -18,6 +18,7 @@ import {
   copilotFocusPreviousTab,
   copilotInteractPage,
   copilotOpenTab,
+  copilotOpenDownloadsFolder,
   copilotReturnToTab,
   copilotSmartAction,
   getCopilotVersion,
@@ -46,6 +47,7 @@ import {
   listProductsOrPromptsForVoice,
   runStartVideoWorkflow,
   runVideoPromptsInFlow,
+  shouldInterceptStartVideoAsOpenOnly,
 } from '../voiceVideoWorkflow';
 import {
   computePcm16Rms,
@@ -107,7 +109,7 @@ const VOICE_TOOLS = [
       {
         name: 'start_video_workflow',
         description:
-          'COMANDO AUTOPILOTO "GERAR VÍDEO": chame IMEDIATAMENTE quando o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo" ou "quero fazer um vídeo de produto". Seleciona automaticamente o produto mais recente ou o melhor do catálogo, abre/foca o Google Flow (sem duplicar aba), entra em Novo projeto se necessário, entrega a foto do produto direto no editor do Flow e prepara a conversa para perguntar qual formato (POV, Animações, Trocas, Cabide...) e quais prompts usar.',
+          'COMANDO AUTOPILOTO EXCLUSIVO PARA "GERAR VÍDEO": chame SOMENTE quando o usuário falar explicitamente "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo", "quero gerar um vídeo" ou pedir explicitamente para pegar um produto e enviar para o Google Flow. PROIBIDO chamar esta função quando o usuário pedir apenas para ABRIR, IR ou VOLTAR para o Google Flow ("abre o Google Flow", "vai no Flow", "entra no Flow", "volta pro Flow") — nesses casos use EXATAMENTE open_destination(target="flow") ou return_to_open_tab(target="flow") e aguarde a próxima ordem!',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -223,14 +225,14 @@ const VOICE_TOOLS = [
       {
         name: 'open_destination',
         description:
-          'Abre uma aba interna da plataforma Orbiex OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
+          'Abre uma aba interna da plataforma Orbiex OU abre ferramentas externas (Google Flow, TikTok, TikTok Shop, Seller Center, TikTok Studio, Kling AI, Midjourney, Hailuo, CapCut, Canva, YouTube, etc.) OU abre o Finder / pasta Downloads no computador (target="finder"). Use ESTA função (e NUNCA start_video_workflow) quando o usuário pedir apenas para abrir ou ir ao Google Flow ("abre o Google Flow", "vai no Flow"). Se o site externo já estiver aberto no navegador, ele também reutiliza a aba existente sem recarregar. IMPORTANTE: se o usuário pedir 2 ou mais páginas seguidas (ex.: "abre o Flow, abre o TikTok"), chame open_destination para CADA uma na sequência imediata sem pausar para falar entre elas! (Quando o usuário pedir explicitamente para VOLTAR/RETORNAR a uma aba já aberta, prefira return_to_open_tab.)',
         parameters: {
           type: 'OBJECT',
           properties: {
             target: {
               type: 'STRING',
               description:
-                'Identificador do destino pedido: flow, tiktok, tiktok_shop, tiktok_studio, kling, midjourney, hailuo, luma, runway, capcut, canva, elevenlabs, chatgpt, youtube, instagram, whatsapp, gmail, google, shopee, mercadolivre, amazon, cakto, "anterior" (para voltar à última aba externa onde estava sem dizer o nome), "orbiex" (para focar a aba da Orbiex sem mudar de ferramenta), ou abas internas da Orbiex: home, agent, journey, products, product_score, store_score, scanner, hooks, headlines, prompt_gen, prompts, motion, turbo, antirestriction, members, support.',
+                'Identificador do destino pedido: flow, finder, downloads, tiktok, tiktok_shop, tiktok_studio, kling, midjourney, hailuo, luma, runway, capcut, canva, elevenlabs, chatgpt, youtube, instagram, whatsapp, gmail, google, shopee, mercadolivre, amazon, cakto, "anterior" (para voltar à última aba externa onde estava sem dizer o nome), "orbiex" (para focar a aba da Orbiex sem mudar de ferramenta), ou abas internas da Orbiex: home, agent, journey, products, product_score, store_score, scanner, hooks, headlines, prompt_gen, prompts, motion, turbo, antirestriction, members, support.',
             },
             returnToExisting: {
               type: 'BOOLEAN',
@@ -448,6 +450,7 @@ function resolveVoiceDestination(
   | { kind: 'internal'; viewId: ViewId; label: string }
   | { kind: 'focus_orbiex'; label: string }
   | { kind: 'return_previous'; label: string }
+  | { kind: 'open_downloads_folder'; label: string }
   | { kind: 'external'; url: string; label: string } {
   const t = String(rawTarget || '')
     .toLowerCase()
@@ -459,6 +462,19 @@ function resolveVoiceDestination(
   const q = String(searchQuery || '').trim();
 
   // 0. Focar abas já abertas (Orbiex atual ou última aba externa anterior)
+  if (
+    t === 'finder' ||
+    t === 'meu finder' ||
+    t === 'downloads' ||
+    t === 'meus downloads' ||
+    t === 'pasta downloads' ||
+    t.includes('finder') ||
+    t.includes('explorador de arquivos') ||
+    t.includes('pasta de downloads') ||
+    t.includes('abrir downloads')
+  ) {
+    return { kind: 'open_downloads_folder', label: 'Finder / Downloads' };
+  }
   if (t === 'orbiex' || t === 'orbix' || t === 'plataforma' || t === 'voltar orbiex' || t === 'site orbiex') {
     return { kind: 'focus_orbiex', label: 'Orbiex' };
   }
@@ -663,14 +679,17 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 - Nunca leia símbolos, listas numeradas, markdown ou links. Nada de emojis.
 - Pode responder sobre qualquer assunto (perguntas gerais, contas, curiosidades), mas sua especialidade é TikTok Shop com IA.
 - COMANDOS DE AÇÃO, VELOCIDADE TURBO E VISÃO ESPACIAL (OBRIGATÓRIO):
-  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow) para você pegar fotos baixadas, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens e clicar ou digitar dentro das interfaces.
-  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções!
+  - O usuário JÁ CONCEDEU PERMISSÃO TOTAL nos Termos da Orbiex e através da Extensão Orbiex Copilot v2.6.1 (Downloads Locais + Modo Turbo Local + Abertura Instantânea + Anexo Direto no Google Flow) para você pegar fotos baixadas, abrir o Finder/Downloads, abrir sites, voltar às abas já abertas, enxergar a tela, entregar imagens e clicar ou digitar dentro das interfaces.
+  - PROIBIDO dizer que você "não enxerga a tela", "não tem acesso ao computador/downloads/galeria" ou "não pode clicar em botões de outros sites". Você EXECUTA usando suas funções! Se pedirem "abre o meu Finder" ou "abre meus downloads", chame open_destination(target="finder") direto sem enrolar!
+  - REGRA CRÍTICA — SEPARAÇÃO ESTRITA ENTRE "ABRIR GOOGLE FLOW" E "GERAR VÍDEO":
+    * Quando o usuário pedir APENAS para abrir ou ir no Google Flow (ex.: "abre o Google Flow", "vai no Flow", "entra no Flow", "abre o Flow e espera"), é EXPRESSAMENTE PROIBIDO pegar produto do catálogo, anexar imagem ou chamar start_video_workflow! Apenas chame open_destination(target="flow") (ou return_to_open_tab(target="flow")) e aguarde a ordem do usuário!
+    * Somente acione o fluxo de produto no Flow quando o usuário disser explicitamente "gerar vídeo" / "Orbiex, gerar vídeo" / "gera um vídeo" (ou pedir explicitamente para enviar um produto pro Flow)!
   - PEGAR FOTO BAIXADA OU DA GALERIA E JOGAR NO FLOW:
     - Sempre que o usuário disser "pega a última foto que eu baixei e joga no Flow", "pega a última imagem da galeria", "coloca a imagem do celular/notebook no Flow", "pega a penúltima foto baixada", chame IMEDIATAMENTE attach_local_image_to_flow!
     - Se a função informar que abriu o botão de permissão única na tela (1ª vez), avise em 1 frase curta para ele tocar no botão para autorizar sua pasta ou selecionar da galeria — assim que ele aceitar uma vez, ela já é enviada ao Flow!
     - Se estiver no celular (sem extensão no Chrome mobile), informe de forma honesta e prática que a foto foi separada e copiada no cartão na tela para ele colar ou compartilhar direto no Google Flow.
-  - COMANDO AUTOPILOTO "GERAR VÍDEO" (PRIORIDADE MÁXIMA):
-    1) Sempre que o usuário disser "Orbiex, gerar vídeo", "gerar vídeo", "quero gerar um vídeo" (mesmo sem dizer qual produto), NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
+  - COMANDO AUTOPILOTO "GERAR VÍDEO" (SO QUANDO DISSER "GERAR VÍDEO"):
+    1) SOMENTE quando o usuário disser explicitamente "Orbiex, gerar vídeo", "gerar vídeo", "gera um vídeo" ou "quero gerar um vídeo", NUNCA peça para ele ir na aba de Produtos nem baixar foto manualmente! Chame IMEDIATAMENTE start_video_workflow!
     2) O start_video_workflow já pega o produto mais recente ou melhor ranqueado (ou o que ele citar), abre/foca o Google Flow sem duplicar aba, abre projeto se estiver na tela inicial e entrega a imagem do produto direto lá dentro!
     3) Assim que start_video_workflow responder, confirme em 1 frase curta qual produto foi carregado no Google Flow com a imagem e pergunte de forma rápida qual FORMATO (ex.: POV, Animações, Trocas, Cabide...) e qual(is) PROMPT(S) da Biblioteca ele quer usar (avisando que ele pode trocar de produto se preferir).
     4) Quando o usuário responder o formato e o(s) prompt(s) (ex.: "formato POV, usa o prompt 1", "manda 1 e 2 com a imagem"), chame IMEDIATAMENTE run_video_prompts_in_flow (com sendNow=true e attachImage=true por padrão)! Ele busca o prompt real na Biblioteca, mantém/anexa a imagem do produto, cola no Flow e já manda gerar em sequência automaticamente!
@@ -981,6 +1000,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     const a = agentTextRef.current.trim();
     if (u || a) onTurnRef.current(u || '(mensagem de voz)', a || '…');
     userTextRef.current = '';
+    lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
   }, []);
 
@@ -1022,6 +1042,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setUserCaption('');
     setAgentCaption('');
     userTextRef.current = '';
+    lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
     speechGateRef.current.reset();
     setWaitingSilence(false);
@@ -1268,7 +1289,39 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 // 0A. Comando Autopilot "Gerar Vídeo" (pega produto recente/melhor + abre Flow + entrega imagem)
                 if (fnName === 'start_video_workflow') {
                   prevExternalClick = false;
+                  const spokenNow = `${userTextRef.current || ''} ${lastHeardUtteranceRef.current || ''}`.trim();
                   const extOk = await hasExtension();
+
+                  if (shouldInterceptStartVideoAsOpenOnly(spokenNow)) {
+                    const flowUrl = 'https://flow.google.com/';
+                    setActionBanner({ label: 'Acessando Google Flow...', url: flowUrl, openedAuto: true });
+                    window.setTimeout(() => setActionBanner(null), 2600);
+                    if (extOk) {
+                      const openRes = await copilotOpenTab(flowUrl, {
+                        forceNewTab: false,
+                        returnOnly: false,
+                        hint: 'Google Flow',
+                        waitForLoad: false,
+                      });
+                      if (openRes.ok) {
+                        lastSurfaceRef.current = 'external';
+                        saveLastExternal({ url: openRes.url || flowUrl, label: 'Google Flow' });
+                        reply('Google Flow aberto! Aguardando sua próxima ordem.');
+                      } else {
+                        if ((openRes as { needsUpdateToReturn?: boolean }).needsUpdateToReturn) {
+                          openCopilotInstallModal();
+                        }
+                        reply(openRes.error || 'Não consegui abrir o Google Flow sem duplicar a aba.');
+                      }
+                    } else {
+                      window.open(flowUrl, 'orbiex_ext_google_flow');
+                      lastSurfaceRef.current = 'external';
+                      saveLastExternal({ url: flowUrl, label: 'Google Flow' });
+                      reply('Google Flow aberto! O que você deseja fazer agora?');
+                    }
+                    continue;
+                  }
+
                   const wfRes = await runStartVideoWorkflow({
                     productPreference: args.productPreference ? String(args.productPreference) : undefined,
                     formatHint: args.formatHint ? String(args.formatHint) : undefined,
@@ -1658,6 +1711,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   prevExternalClick = false;
                   const dest = resolveVoiceDestination(args.target, undefined, undefined);
 
+                  if (dest.kind === 'open_downloads_folder') {
+                    if (await hasExtension()) {
+                      setActionBanner({ label: 'Abrindo pasta Downloads...', openedAuto: true });
+                      window.setTimeout(() => setActionBanner(null), 2200);
+                      const dlOpen = await copilotOpenDownloadsFolder();
+                      if (dlOpen.ok) {
+                        reply(
+                          dlOpen.opened === 'os_downloads_folder'
+                            ? 'Pasta Downloads aberta no Finder / Gerenciador de Arquivos.'
+                            : 'Central de Downloads aberta no navegador.'
+                        );
+                      } else {
+                        reply(dlOpen.error || 'Não consegui abrir a pasta Downloads pela extensão.');
+                      }
+                    } else {
+                      reply(
+                        'Sem a extensão Orbiex Copilot no computador, o navegador não permite abrir o Finder diretamente — use o botão de seleção de imagens na tela.'
+                      );
+                    }
+                    continue;
+                  }
+
                   if (dest.kind === 'focus_orbiex') {
                     if (await hasExtension()) await copilotFocusOrbiex();
                     lastSurfaceRef.current = 'orbiex';
@@ -1725,6 +1800,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 if (fnName === 'open_destination') {
                   prevExternalClick = false;
                   const dest = resolveVoiceDestination(args.target, args.customUrl, args.searchQuery);
+
+                  if (dest.kind === 'open_downloads_folder') {
+                    if (await hasExtension()) {
+                      setActionBanner({ label: 'Abrindo pasta Downloads...', openedAuto: true });
+                      window.setTimeout(() => setActionBanner(null), 2200);
+                      const dlOpen = await copilotOpenDownloadsFolder();
+                      if (dlOpen.ok) {
+                        reply(
+                          dlOpen.opened === 'os_downloads_folder'
+                            ? 'Pasta Downloads aberta no Finder / Gerenciador de Arquivos.'
+                            : 'Central de Downloads aberta no navegador.'
+                        );
+                      } else {
+                        reply(dlOpen.error || 'Não consegui abrir a pasta Downloads pela extensão.');
+                      }
+                    } else {
+                      reply(
+                        'Sem a extensão Orbiex Copilot no computador, o navegador não permite abrir o Finder diretamente — use o botão de seleção de imagens na tela.'
+                      );
+                    }
+                    continue;
+                  }
 
                   if (dest.kind === 'focus_orbiex') {
                     if (await hasExtension()) await copilotFocusOrbiex();
@@ -1876,6 +1973,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
             }
+            if (!userTextRef.current) lastHeardUtteranceRef.current = '';
             return;
           }
 

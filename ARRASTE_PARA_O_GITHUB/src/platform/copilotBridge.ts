@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setAgentClipboard } from './clipboard';
 
-export const LATEST_COPILOT_VERSION = '2.6.0';
+export const LATEST_COPILOT_VERSION = '2.6.1';
 
 function isVersionAtLeast(current: string, minVer: string): boolean {
   if (!current) return false;
@@ -74,6 +74,7 @@ export interface CopilotResult {
   method?: string;
   fileName?: string;
   hasPromptBox?: boolean;
+  hasFileInput?: boolean;
   hasNewProjectButton?: boolean;
   newProjectLabel?: string;
   needsLocalPermission?: boolean;
@@ -928,6 +929,12 @@ export async function copilotSmartAction(input: CopilotSmartActionInput): Promis
   }
 
   return fallbackRes;
+}
+
+export async function copilotOpenDownloadsFolder(): Promise<CopilotResult & { opened?: string }> {
+  return sendCopilotCommand('OPEN_DOWNLOADS_FOLDER', {}, 4000) as Promise<
+    CopilotResult & { opened?: string }
+  >;
 }
 
 /** Hook React completo com versão instalada (ex: 1.0.0 vs 2.0.0) */

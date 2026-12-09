@@ -191,11 +191,32 @@ export function PermissionsOnboardingModal() {
       /* ignore */
     }
 
+    // 3. Solicita permissão de área de transferência antecipadamente (se suportado pelo navegador)
+    try {
+      if (navigator.clipboard?.readText) {
+        await Promise.race([
+          navigator.clipboard.readText().catch(() => ''),
+          new Promise((r) => setTimeout(r, 700)),
+        ]);
+      }
+    } catch {
+      /* ignore */
+    }
+
+    // 4. Desktop: solicita acesso à pasta Downloads / Imagens ANTES do download da extensão (se ainda não liberado)
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    if (!isMobile && !mediaStatus && 'showDirectoryPicker' in window) {
+      try {
+        await handleAuthorizeMediaAccess();
+      } catch {
+        /* Fallback permanece visível logo antes do download */
+      }
+    }
+
     saveTermsAccepted();
     setActivating(false);
 
-    // Se já estiver com a extensão instalada (ou estiver no celular), finaliza direto; senão mostra o botão da extensão!
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    // Se já estiver com a extensão instalada (ou estiver no celular), finaliza direto; senão mostra o passo da extensão!
     if (copilotConnected || isMobile) {
       setOpen(false);
     } else {
@@ -265,7 +286,7 @@ export function PermissionsOnboardingModal() {
                 <div>
                   <h4 className="text-[13px] font-bold text-white">1. Diálogo por Voz em Tempo Real</h4>
                   <p className="mt-0.5 text-[11.5px] leading-relaxed text-white/60">
-                    Libera seu microfone para falar naturalmente com o Agente Orbiex sem precisar digitar.
+                    Libera seu microfone uma única vez para falar naturalmente com o Agente Orbiex sem precisar digitar.
                   </p>
                 </div>
               </div>
@@ -277,8 +298,40 @@ export function PermissionsOnboardingModal() {
                 <div>
                   <h4 className="text-[13px] font-bold text-white">2. Abertura & Controle de Interface</h4>
                   <p className="mt-0.5 text-[11.5px] leading-relaxed text-white/60">
-                    Autoriza abrir sites automaticamente e clicar em botões internos (como “Novo Projeto” no Flow) através da Extensão Orbiex Copilot.
+                    Autoriza abrir sites automaticamente e clicar em botões internos (como no Google Flow) via Extensão Orbiex Copilot.
                   </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3.5 rounded-2xl border border-[var(--mvz-gold)]/25 bg-black/55 p-3.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--mvz-gold)]/15 text-[var(--mvz-gold)]">
+                  {isMobileDevice() ? <ImageIcon size={16} /> : <FolderOpen size={16} />}
+                </div>
+                <div className="flex-1">
+                  <h4 className="text-[13px] font-bold text-white">
+                    3. Pasta de Imagens / Downloads & Área de Transferência
+                  </h4>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-white/60">
+                    {isMobileDevice()
+                      ? 'Libere uma única vez fotos da galeria e área de transferência para enviar imagens ao Flow sem ficar pedindo confirmação toda hora.'
+                      : 'Libere agora (antes mesmo de baixar a extensão) sua pasta Downloads/Imagens e colagem para o agente pegar fotos direto sem abrir confirmações repetidas.'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={mediaBusy}
+                    onClick={handleAuthorizeMediaAccess}
+                    className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 rounded-xl border border-[var(--mvz-gold)]/45 bg-[var(--mvz-gold)]/12 px-3 text-[11.5px] font-bold text-[#f4d77a] hover:bg-[var(--mvz-gold)]/20 transition disabled:opacity-50"
+                  >
+                    {isMobileDevice() ? <ImageIcon size={14} /> : <FolderOpen size={14} />}
+                    <span>
+                      {mediaBusy
+                        ? 'Abrindo seletor...'
+                        : isMobileDevice()
+                        ? 'Liberar Fotos da Galeria (1ª vez)'
+                        : 'Autorizar Pasta Downloads / Imagens (1ª vez)'}
+                    </span>
+                  </button>
+                  {mediaStatus && <p className="mt-1.5 text-[11px] font-semibold text-emerald-300">{mediaStatus}</p>}
                 </div>
               </div>
             </div>
@@ -296,7 +349,7 @@ export function PermissionsOnboardingModal() {
                 <Check size={13} strokeWidth={3} />
               </button>
               <span className="text-[12px] leading-relaxed text-white/80 select-none">
-                Li e concordo com os Termos de Interatividade da Orbiex e autorizo os comandos de voz e controle de navegação.
+                Li e concordo com os Termos de Interatividade da Orbiex e autorizo microfone, pasta Downloads/galeria, área de transferência e controle de navegação.
               </span>
             </label>
 
@@ -308,7 +361,7 @@ export function PermissionsOnboardingModal() {
                 className="mvz-btn-grad flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-black uppercase tracking-wider disabled:opacity-40"
               >
                 <ShieldCheck size={17} />
-                <span>{activating ? 'Ativando Permissões...' : 'Concordar e Continuar'}</span>
+                <span>{activating ? 'Liberando Permissões...' : 'Concordar e Liberar Permissões'}</span>
               </button>
             </div>
           </>
@@ -336,7 +389,7 @@ export function PermissionsOnboardingModal() {
                     <Check size={24} strokeWidth={2.8} />
                   </div>
                   <h3 className="text-[16px] font-black text-emerald-300">
-                    Copilot v2.6 (Downloads + Modo Turbo + Flow Direto) Conectado!
+                    Copilot v2.6.1 (Downloads + Modo Turbo + Flow Direto) Conectado!
                   </h3>
                   <p className="text-[12.5px] leading-relaxed text-white/75">
                     Tudo pronto! Agora o Agente pega suas últimas imagens baixadas no computador ou da galeria autorizada e entrega direto dentro do Google Flow (<code className="text-white">flow.google.com</code>), respeita 3s de silêncio e abre páginas em sequência.
@@ -376,15 +429,32 @@ export function PermissionsOnboardingModal() {
                 <p className="text-[12.5px] leading-relaxed text-white/75">
                   {needsV2Upgrade ? (
                     <>
-                      <strong className="text-amber-300">Nova atualização gratuita disponível (v2.6 — Acesso às Fotos Baixadas + Flow Direto):</strong>{' '}
-                      Atualize em 10 segundos e <strong className="text-white">remova todas as versões antigas repetidas</strong> em <code className="text-white">chrome://extensions</code> para o agente pegar suas últimas imagens baixadas e jogar direto no Google Flow:
+                      <strong className="text-amber-300">Nova atualização gratuita disponível (v2.6.1 — Anexo Direto no Flow + Permissões Integradas):</strong>{' '}
+                      Atualize em 10 segundos e <strong className="text-white">remova todas as versões antigas repetidas</strong> em <code className="text-white">chrome://extensions</code> para o agente pegar suas últimas imagens baixadas e jogar direto no Google Flow sem erros:
                     </>
                   ) : (
                     <>
-                      Ative a extensão oficial gratuita <strong className="text-white">v2.6 (Downloads + Turbo + Visão IA)</strong> no seu navegador para o Agente Orbiex conseguir <strong className="text-white">pegar fotos baixadas, abrir o Google Flow sem duplicar, anexar imagens direto e enviar prompts</strong>:
+                      Ative a extensão oficial gratuita <strong className="text-white">v2.6.1 (Downloads + Turbo + Visão IA)</strong> no seu navegador para o Agente Orbiex conseguir <strong className="text-white">pegar fotos baixadas, abrir o Finder/Downloads, abrir o Google Flow sem duplicar e anexar imagens direto</strong>:
                     </>
                   )}
                 </p>
+
+                {!mediaStatus && (
+                  <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3 flex flex-col gap-2">
+                    <p className="text-[11.5px] leading-relaxed text-amber-100/90">
+                      <strong className="text-amber-300">Permissão única antes de baixar:</strong> libere agora sua pasta Downloads/Imagens (ou galeria) para o Chrome não ficar pedindo confirmação toda hora.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={mediaBusy}
+                      onClick={handleAuthorizeMediaAccess}
+                      className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-[var(--mvz-gold)]/45 bg-black/50 px-3 text-[11.5px] font-bold text-[#f4d77a] hover:bg-black/70 transition disabled:opacity-50"
+                    >
+                      {isMobileDevice() ? <ImageIcon size={14} /> : <FolderOpen size={14} />}
+                      <span>{mediaBusy ? 'Abrindo seletor...' : 'Liberar Pasta / Fotos Agora (Antes do Download)'}</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Botão Principal de Download / Loja */}
                 <button
@@ -397,10 +467,10 @@ export function PermissionsOnboardingModal() {
                     {CHROME_STORE_URL
                       ? 'Adicionar Extensão no Chrome (Grátis)'
                       : downloadedZip
-                      ? 'Pacote v2.6 Baixado! (Baixar Novamente)'
+                      ? 'Pacote v2.6.1 Baixado! (Baixar Novamente)'
                       : needsV2Upgrade
-                      ? '1. Baixar Atualização Copilot v2.6'
-                      : '1. Baixar Extensão Orbiex Copilot v2.6 (Grátis)'}
+                      ? '1. Baixar Atualização Copilot v2.6.1'
+                      : '1. Baixar Extensão Orbiex Copilot v2.6.1 (Grátis)'}
                   </span>
                 </button>
 
@@ -408,7 +478,7 @@ export function PermissionsOnboardingModal() {
                   <div className="rounded-2xl border border-white/10 bg-black/55 p-4 space-y-2.5 text-[12px] text-white/80">
                     <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
                       {needsV2Upgrade
-                        ? 'Como atualizar em 10 segundos para a v2.6 (MUITO IMPORTANTE):'
+                        ? 'Como atualizar em 10 segundos para a v2.6.1 (MUITO IMPORTANTE):'
                         : 'Ativação rápida em 15 segundos:'}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -430,7 +500,7 @@ export function PermissionsOnboardingModal() {
                           <strong className="text-white">2.</strong> Em <code className="text-white">chrome://extensions</code>, ative o <strong className="text-white">“Modo do desenvolvedor”</strong> (topo direito) e clique em <strong className="text-rose-300">“Remover”</strong> em <strong className="text-white">TODOS os cards antigos do Orbiex Copilot</strong> (<code className="text-white">{copilotInfo.version || 'antigos'}</code>) — deixe a tela limpa sem versões antigas!
                         </p>
                         <p>
-                          <strong className="text-white">3.</strong> Dê um duplo clique no <code className="rounded bg-white/10 px-1 py-0.5 text-[11px]">Orbiex-Copilot.zip</code> v2.6 baixado para extrair a pasta nova, clique em <strong className="text-[#f4d77a]">“Carregar sem compactação”</strong> apontando para a pasta extraída (com <code className="text-white">v2.6</code>), ative <strong className="text-white">“Permitir acesso a URLs de arquivo”</strong> nos Detalhes se quiser leitura automática da pasta Downloads e recarregue esta aba!
+                          <strong className="text-white">3.</strong> Dê um duplo clique no <code className="rounded bg-white/10 px-1 py-0.5 text-[11px]">Orbiex-Copilot.zip</code> v2.6.1 baixado para extrair a pasta nova, clique em <strong className="text-[#f4d77a]">“Carregar sem compactação”</strong> apontando para a pasta extraída (com <code className="text-white">v2.6.1</code>), ative <strong className="text-white">“Permitir acesso a URLs de arquivo”</strong> nos Detalhes para acesso total à pasta Downloads sem perguntar toda hora e recarregue esta aba!
                         </p>
                       </>
                     ) : (
@@ -439,7 +509,7 @@ export function PermissionsOnboardingModal() {
                           <strong className="text-white">2.</strong> Ative a chave <strong className="text-white">“Modo do desenvolvedor”</strong> lá no canto superior direito.
                         </p>
                         <p>
-                          <strong className="text-white">3.</strong> Dê um duplo clique no <strong className="text-[#f4d77a]"><code className="rounded bg-white/10 px-1 py-0.5 text-[11px]">Orbiex-Copilot.zip</code></strong> para abrir a pasta e clique em <strong className="text-[#f4d77a]">“Carregar sem compactação”</strong> (ou arraste a pasta para <code className="text-white">chrome://extensions</code>)!
+                          <strong className="text-white">3.</strong> Dê um duplo clique no <strong className="text-[#f4d77a]"><code className="rounded bg-white/10 px-1 py-0.5 text-[11px]">Orbiex-Copilot.zip</code></strong> para abrir a pasta, clique em <strong className="text-[#f4d77a]">“Carregar sem compactação”</strong> apontando para ela e ative <strong className="text-white">“Permitir acesso a URLs de arquivo”</strong> em Detalhes para liberar leitura direta de downloads!
                         </p>
                       </>
                     )}
@@ -449,7 +519,7 @@ export function PermissionsOnboardingModal() {
                 <div className="flex items-center justify-between pt-1">
                   <span className="inline-flex items-center gap-2 text-[11px] text-white/45">
                     <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-                    {needsV2Upgrade ? 'Aguardando atualização v2.6...' : 'Aguardando ativação automática...'}
+                    {needsV2Upgrade ? 'Aguardando atualização v2.6.1...' : 'Aguardando ativação automática...'}
                   </span>
 
                   <button

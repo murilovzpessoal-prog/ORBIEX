@@ -12,7 +12,7 @@ let stateLoaded = false;
 let loadPromise = null;
 
 const STATE_KEY = 'orbiex_copilot_state_v2';
-const EXT_VERSION = '2.6.0';
+const EXT_VERSION = '2.6.1';
 const FLOW_DEFAULT_URL = 'https://labs.google/fx/pt/tools/flow';
 
 function isOrbiexUrl(url = '') {
@@ -564,16 +564,24 @@ async function ensureFlowTabAndProjectForAttach(openIfMissing = true) {
   if (!tab || !tab.id) return null;
 
   try {
-    const inspect = await sendToTabWithAutoInject(tab.id, {
-      type: 'ORBIEX_FAST_ACTION',
-      payload: { actionType: 'inspect_flow' },
-    });
-    if (inspect?.ok && !inspect.hasPromptBox && inspect.hasNewProjectButton) {
-      await sendToTabWithAutoInject(tab.id, {
+    const deadline = Date.now() + 4800;
+    let clickedNew = false;
+    while (Date.now() < deadline) {
+      const inspect = await sendToTabWithAutoInject(tab.id, {
         type: 'ORBIEX_FAST_ACTION',
-        payload: { actionType: 'click', target: inspect.newProjectLabel || 'Novo projeto' },
+        payload: { actionType: 'inspect_flow' },
       });
-      await new Promise((r) => setTimeout(r, 420));
+      if (inspect?.ok && (inspect.hasPromptBox || inspect.hasFileInput)) {
+        break;
+      }
+      if (!clickedNew && inspect?.ok && inspect.hasNewProjectButton) {
+        clickedNew = true;
+        await sendToTabWithAutoInject(tab.id, {
+          type: 'ORBIEX_FAST_ACTION',
+          payload: { actionType: 'click', target: inspect.newProjectLabel || 'Novo projeto' },
+        });
+      }
+      await new Promise((r) => setTimeout(r, 220));
     }
   } catch {
     /* segue com envio normal */
@@ -753,6 +761,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
       return { ok: true, version: EXT_VERSION, reused: false, tabId: tab?.id, url };
+    }
+
+    if (type === 'OPEN_DOWNLOADS_FOLDER') {
+      try {
+        if (chrome.downloads && typeof chrome.downloads.showDefaultFolder === 'function') {
+          chrome.downloads.showDefaultFolder();
+          return { ok: true, version: EXT_VERSION, opened: 'os_downloads_folder' };
+        }
+      } catch {
+        // fallback abaixo para chrome://downloads
+      }
+      await chrome.tabs.create({ url: 'chrome://downloads', active: true });
+      return { ok: true, version: EXT_VERSION, opened: 'chrome_downloads' };
     }
 
     if (type === 'FOCUS_ORBIEX') {

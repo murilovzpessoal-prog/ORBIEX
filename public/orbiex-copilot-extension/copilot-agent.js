@@ -4,7 +4,8 @@
  * e usa Visão IA apenas quando há ambiguidade ou coordenadas complexas.
  */
 (function () {
-  if (window.__ORBIEX_COPILOT_AGENT_V26__) return;
+  if (window.__ORBIEX_COPILOT_AGENT_V261__) return;
+  window.__ORBIEX_COPILOT_AGENT_V261__ = true;
   window.__ORBIEX_COPILOT_AGENT_V26__ = true;
   window.__ORBIEX_COPILOT_AGENT_V251__ = true;
   window.__ORBIEX_COPILOT_AGENT_V25__ = true;
@@ -771,7 +772,14 @@
     } = payload || {};
 
     if (actionType === 'inspect_flow') {
-      const editables = collectElements(document).filter((el) => isEditableElement(el) && isVisible(el));
+      const all = collectElements(document);
+      const editables = all.filter((el) => isEditableElement(el) && isVisible(el));
+      const fileInputs = all.filter(
+        (el) =>
+          (el.tagName || '').toLowerCase() === 'input' &&
+          (el.getAttribute('type') || '').toLowerCase() === 'file' &&
+          !el.disabled
+      );
       const newProjectBtn = findBestClickableLocal('novo projeto', '');
       const hasPromptBox = editables.some((el) => {
         const r = el.getBoundingClientRect();
@@ -783,6 +791,7 @@
         url: window.location.href,
         title: document.title,
         hasPromptBox,
+        hasFileInput: fileInputs.length > 0,
         hasNewProjectButton: Boolean(newProjectBtn && newProjectBtn.score >= 82),
         newProjectLabel: newProjectBtn?.label || '',
       };
@@ -864,20 +873,54 @@
     return bytes;
   }
 
+  function getDeepAncestors(el, maxDepth = 7) {
+    const out = [];
+    let cur = el;
+    for (let i = 0; i < maxDepth && cur; i++) {
+      let next = cur.parentElement;
+      if (!next && typeof cur.getRootNode === 'function') {
+        const root = cur.getRootNode();
+        if (root && root.host) next = root.host;
+      }
+      if (!next || next === cur) break;
+      out.push(next);
+      cur = next;
+    }
+    return out;
+  }
+
   function countAttachmentSignals() {
     const all = collectElements(document);
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
     let count = 0;
     for (const el of all) {
       const tag = (el.tagName || '').toLowerCase();
       if (tag === 'img' && isVisible(el)) {
         const src = el.getAttribute('src') || '';
         const r = el.getBoundingClientRect();
-        if ((src.startsWith('blob:') || src.startsWith('data:')) && r.width >= 24 && r.height >= 24) {
+        const isTopRightAvatar = r.top < 90 && r.right > vw - 140 && r.width <= 52;
+        if (
+          !isTopRightAvatar &&
+          r.width >= 28 &&
+          r.height >= 28 &&
+          (src.startsWith('blob:') ||
+            src.startsWith('data:') ||
+            /storage\.googleapis|lh3\.googleusercontent/i.test(src))
+        ) {
+          count++;
+        }
+      } else if (tag === 'canvas' && isVisible(el)) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 28 && r.height >= 28 && r.top >= vh * 0.28) {
           count++;
         }
       } else if (tag === 'button' && isVisible(el)) {
         const meta = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
-        if (/\b(remover|remove|excluir|delete|clear)\b/.test(meta) && /image|imagem|frame|quadro|asset|anexo|ingredient/.test(meta)) {
+        if (
+          /\b(remover|remove|excluir|delete|clear|descartar)\b/.test(meta) &&
+          /image|imagem|frame|quadro|asset|anexo|ingredient|media|midia/.test(meta)
+        ) {
           count++;
         }
       }
@@ -885,9 +928,61 @@
     return count;
   }
 
+  async function waitForAttachmentIncrease(beforeCount, maxWaitMs = 520) {
+    const step = 120;
+    const tries = Math.max(1, Math.ceil(maxWaitMs / step));
+    for (let i = 0; i < tries; i++) {
+      await new Promise((r) => setTimeout(r, step));
+      if (countAttachmentSignals() > beforeCount) return true;
+    }
+    return false;
+  }
+
+  async function normalizeBlobToFlowCompatible(blob, fileName, mimeType) {
+    const safeType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+    if (safeType === 'image/jpeg' || safeType === 'image/png') {
+      return { blob, safeType, safeName: fileName };
+    }
+    if (typeof createImageBitmap === 'function' && typeof document.createElement === 'function') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        const ctx2d = canvas.getContext('2d');
+        if (ctx2d) {
+          ctx2d.drawImage(bmp, 0, 0);
+          const pngBlob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+          if (pngBlob) {
+            const safeName = fileName.replace(/\.[^.]+$/, '') + '.png';
+            return { blob: pngBlob, safeType: 'image/png', safeName };
+          }
+        }
+      } catch {
+        /* mantém formato original */
+      }
+    }
+    return { blob, safeType, safeName: fileName };
+  }
+
+  function assignFilesToInput(inputEl, file) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const setter =
+      window.HTMLInputElement?.prototype &&
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'files')?.set;
+    if (setter) {
+      setter.call(inputEl, dt.files);
+    } else {
+      inputEl.files = dt.files;
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  }
+
   /**
    * Entrega e anexa uma imagem diretamente dentro do editor ativo (Google Flow / IA)
-   * usando File + DataTransfer sem abrir janela nativa do sistema.
+   * atravessando Shadow DOM, convertendo formato se necessário e testando FileInput, Drop e Paste.
    */
   async function attachImageToPage(payload) {
     const { base64Data, mimeType = 'image/jpeg', fileName = 'orbiex-produto.jpg', promptFieldHint = 'prompt' } = payload || {};
@@ -896,11 +991,17 @@
     }
 
     let file;
+    let fileBlob;
     try {
       const bytes = base64ToUint8Array(base64Data);
-      const safeType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-      const blob = new Blob([bytes], { type: safeType });
-      file = new File([blob], fileName, { type: safeType, lastModified: Date.now() });
+      const rawType = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+      const rawBlob = new Blob([bytes], { type: rawType });
+      const normImg = await normalizeBlobToFlowCompatible(rawBlob, fileName, rawType);
+      fileBlob = normImg.blob;
+      file = new File([normImg.blob], normImg.safeName, {
+        type: normImg.safeType,
+        lastModified: Date.now(),
+      });
     } catch (err) {
       return { ok: false, error: `Falha ao montar arquivo de imagem: ${err?.message || err}` };
     }
@@ -910,7 +1011,7 @@
     const editableMatch = findBestInputLocalScored(promptFieldHint || 'prompt', '');
     const editable = editableMatch?.el || null;
 
-    // 1. Tenta input[type="file"] de imagem no DOM / Shadow DOM (sem nunca chamar .click())
+    // 1. Tenta todos os input[type="file"] de imagem no DOM / Shadow DOM (sem nunca chamar .click())
     const fileInputs = all.filter((el) => {
       if ((el.tagName || '').toLowerCase() !== 'input') return false;
       if ((el.getAttribute('type') || '').toLowerCase() !== 'file') return false;
@@ -919,29 +1020,20 @@
       return !accept || accept.includes('image') || accept.includes('*');
     });
 
-    if (fileInputs.length > 0) {
-      let chosenInput = fileInputs[0];
-      if (editable) {
-        let p = editable.parentElement;
-        for (let d = 0; d < 6 && p; d++) {
-          const hit = fileInputs.find((fi) => p.contains(fi));
-          if (hit) {
-            chosenInput = hit;
-            break;
-          }
-          p = p.parentElement;
-        }
-      }
+    if (fileInputs.length > 0 && editable) {
+      const ancestors = new Set(getDeepAncestors(editable, 7));
+      fileInputs.sort((a, b) => {
+        const aAnc = getDeepAncestors(a, 7).some((p) => ancestors.has(p)) ? 1 : 0;
+        const bAnc = getDeepAncestors(b, 7).some((p) => ancestors.has(p)) ? 1 : 0;
+        return bAnc - aAnc;
+      });
+    }
 
+    for (const inputEl of fileInputs) {
       try {
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        chosenInput.files = dt.files;
-        chosenInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        chosenInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-        await new Promise((r) => setTimeout(r, 240));
-        const afterCount = countAttachmentSignals();
-        if (afterCount > beforeCount) {
+        assignFilesToInput(inputEl, file);
+        const increased = await waitForAttachmentIncrease(beforeCount, 420);
+        if (increased) {
           if (editable) highlightElement(editable, 'Imagem anexada no Flow!');
           else flashHudStatus('Imagem anexada no Flow!');
           return {
@@ -949,20 +1041,67 @@
             attached: true,
             previewDetected: true,
             method: 'file_input',
-            fileName,
-            message: 'Imagem do produto anexada diretamente no Google Flow.',
+            fileName: file.name,
+            message: 'Imagem anexada diretamente no Google Flow.',
           };
         }
       } catch {
-        /* segue para paste / drop */
+        /* tenta próximo input ou drop */
       }
     }
 
-    // 2. Cola via ClipboardEvent('paste') direto na caixa de prompt
+    // 2. Drag & Drop atravessando Shadow DOM + ancestrais do compositor + main/dropzone
+    const dropTargets = [];
+    const seenDrop = new Set();
+    const addDrop = (el) => {
+      if (el && !seenDrop.has(el)) {
+        seenDrop.add(el);
+        dropTargets.push(el);
+      }
+    };
+    if (editable) {
+      addDrop(editable);
+      for (const anc of getDeepAncestors(editable, 5)) addDrop(anc);
+    }
+    addDrop(all.find((el) => /drop/i.test(`${el.getAttribute?.('data-testid') || ''} ${el.className || ''}`)));
+    addDrop(document.querySelector('main'));
+    addDrop(document.body);
+
+    for (const targetEl of dropTargets.slice(0, 6)) {
+      try {
+        const dtDrop = new DataTransfer();
+        dtDrop.items.add(file);
+        for (const evType of ['dragenter', 'dragover', 'drop']) {
+          targetEl.dispatchEvent(
+            new DragEvent(evType, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              dataTransfer: dtDrop,
+            })
+          );
+        }
+      } catch {
+        /* segue para o próximo alvo */
+      }
+    }
+    if (dropTargets.length > 0 && (await waitForAttachmentIncrease(beforeCount, 460))) {
+      highlightElement(editable || dropTargets[0], 'Imagem solta no Flow!');
+      return {
+        ok: true,
+        attached: true,
+        previewDetected: true,
+        method: 'drop',
+        fileName: file.name,
+        message: 'Imagem entregue diretamente no Google Flow.',
+      };
+    }
+
+    // 3. ClipboardEvent('paste') no editor focado + backup no clipboard real se a página estiver focada
     if (editable) {
       try {
         simulateRealClick(editable);
-        await new Promise((r) => setTimeout(r, 35));
+        await new Promise((r) => setTimeout(r, 25));
         const dtPaste = new DataTransfer();
         dtPaste.items.add(file);
         editable.dispatchEvent(
@@ -973,73 +1112,51 @@
             clipboardData: dtPaste,
           })
         );
-        await new Promise((r) => setTimeout(r, 220));
-        const afterPaste = countAttachmentSignals();
-        if (afterPaste > beforeCount) {
+        if (await waitForAttachmentIncrease(beforeCount, 420)) {
           highlightElement(editable, 'Imagem colada no Flow!');
           return {
             ok: true,
             attached: true,
             previewDetected: true,
             method: 'paste',
-            fileName,
-            message: 'Imagem do produto colada diretamente no editor do Flow.',
+            fileName: file.name,
+            message: 'Imagem colada diretamente no editor do Flow.',
           };
         }
       } catch {
-        /* segue para drag & drop */
+        /* segue */
       }
     }
 
-    // 3. Dispara Drag & Drop na área do compositor / dropzone
-    const dropTarget =
-      editable?.closest('[role="region"], form, [data-testid*="drop"], [class*="drop"], div') ||
-      editable ||
-      document.querySelector('main') ||
-      document.body;
-
-    if (dropTarget) {
-      try {
-        const dtDrop = new DataTransfer();
-        dtDrop.items.add(file);
-        for (const evType of ['dragenter', 'dragover', 'drop']) {
-          dropTarget.dispatchEvent(
-            new DragEvent(evType, {
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-              dataTransfer: dtDrop,
-            })
-          );
-        }
-        await new Promise((r) => setTimeout(r, 240));
-        const afterDrop = countAttachmentSignals();
-        if (afterDrop > beforeCount) {
-          highlightElement(dropTarget, 'Imagem solta no Flow!');
-          return {
-            ok: true,
-            attached: true,
-            previewDetected: true,
-            method: 'drop',
-            fileName,
-            message: 'Imagem do produto entregue no Flow via arrastar e soltar.',
-          };
-        }
-      } catch {
-        /* sem sucesso visual confirmado */
+    let copiedToClipboard = false;
+    try {
+      if (
+        document.hasFocus?.() &&
+        navigator.clipboard?.write &&
+        typeof ClipboardItem !== 'undefined' &&
+        fileBlob
+      ) {
+        const pngPrep = await normalizeBlobToFlowCompatible(fileBlob, file.name, file.type);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPrep.blob })]);
+        copiedToClipboard = true;
       }
+    } catch {
+      copiedToClipboard = false;
     }
 
     const hadTarget = Boolean(editable || fileInputs.length > 0);
     return {
       ok: hadTarget,
-      attached: hadTarget && fileInputs.some((fi) => fi.files && fi.files.length > 0),
+      attached: hadTarget && (fileInputs.some((fi) => fi.files && fi.files.length > 0) || copiedToClipboard),
       previewDetected: false,
+      copiedToClipboard,
       method: fileInputs.length > 0 ? 'file_input_unconfirmed' : editable ? 'drop_unconfirmed' : 'none',
-      fileName,
-      message: hadTarget
-        ? 'Arquivo de imagem enviado ao campo do Flow (confira a miniatura ou arraste o arquivo baixado se necessário).'
-        : 'Editor de projeto do Flow ainda não está aberto para receber a imagem.',
+      fileName: file.name,
+      message: !hadTarget
+        ? 'O editor de projeto do Google Flow ainda não está aberto ou precisa estar logado para receber a imagem.'
+        : copiedToClipboard
+        ? 'Enviei a imagem ao editor e também deixei copiada (se o Flow bloquear envio automático, pressione Cmd+V / Ctrl+V no campo).'
+        : 'Enviei os dados da imagem ao editor do Flow (confira a miniatura ou use o arquivo salvo em Downloads).',
     };
   }
 

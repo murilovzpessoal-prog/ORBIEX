@@ -91,15 +91,33 @@ export async function downloadOrOpenWorkflowImages(opts: {
   includeBothPair?: boolean;
 }): Promise<{ ok: boolean; summary: string }> {
   const downloaded: string[] = [];
-  const pQuery = norm(opts.productQuery || '');
-  const iQuery = norm(opts.influencerOrSceneQuery || '');
+  let pQuery = norm(opts.productQuery || '');
+  let iQuery = norm(opts.influencerOrSceneQuery || '');
   const wantPair = Boolean(opts.includeBothPair);
+
+  // Detecta filtro ativo visível na Biblioteca de Prompts (ex.: Mirror No Face)
+  const activePromptFilter =
+    typeof document !== 'undefined' && typeof document.querySelector === 'function'
+      ? document.querySelector('[data-prompt-filter][aria-pressed="true"]')?.getAttribute('data-prompt-filter') || ''
+      : '';
+
+  // Se o agente colocou "imagem referencia 2" em productQuery por engano, redireciona para referência!
+  const pLooksLikeReference =
+    /\b(referencia|mirror|no face|influenciador|ambiente)\b/.test(pQuery) ||
+    (!iQuery && Boolean(activePromptFilter) && /^\s*(imagem\s*)?\d+\s*$/.test(pQuery));
+  if (pLooksLikeReference && !iQuery) {
+    iQuery = pQuery;
+    pQuery = '';
+  } else if (!pQuery && !iQuery && activePromptFilter === 'Mirror No Face' && !wantPair) {
+    iQuery = 'imagem referencia 1';
+  }
+
   const wantProduct = Boolean(pQuery) || wantPair || !iQuery;
   const wantRef = Boolean(iQuery) || wantPair;
 
   // Dispara refresh silencioso se ainda estiver frio sem travar o download imediato
   let products = getAllProducts();
-  if (!products.length) {
+  if (!products.length && wantProduct) {
     await fetchGlobalProducts(false).catch(() => {});
     products = getAllProducts();
   }
@@ -127,18 +145,32 @@ export async function downloadOrOpenWorkflowImages(opts: {
     }
   }
 
-  // 2. Imagem de Influenciadora / Ambiente da Biblioteca (somente quando pedida ou includeBothPair=true)
+  // 2. Imagem de Influenciadora / Referência / Ambiente da Biblioteca
   if (wantRef) {
     const refImages = PROMPT_CARDS.filter((c) => c.mediaType === 'image');
+    const activeCatMatches = activePromptFilter ? refImages.filter((c) => c.filterCategory === activePromptFilter) : [];
     const influencers = refImages.filter((c) => c.filterCategory === 'Influenciadoras');
-    let chosen = influencers[0] || refImages[0];
+    let chosen = activeCatMatches[0] || influencers[0] || refImages[0];
 
     if (iQuery) {
-      const tokens = iQuery.split(' ').filter((t) => t.length > 2);
+      const tokens = iQuery.split(' ').filter((t) => t.length > 2 || /^\d+$/.test(t));
+      const queryNums = iQuery.match(/\b\d+\b/g) || [];
+      const activeNorm = norm(activePromptFilter);
       let bestHits = -1;
       for (const c of refImages) {
+        const titleNorm = norm(c.title);
+        const catNorm = norm(c.filterCategory);
         const cn = norm(`${c.title} ${c.description} ${c.filterCategory}`);
-        const hits = tokens.filter((t) => cn.includes(t)).length + (cn.includes(iQuery) ? 4 : 0);
+        let hits = tokens.filter((t) => cn.includes(t)).length + (titleNorm.includes(iQuery) ? 20 : cn.includes(iQuery) ? 8 : 0);
+        if (activeNorm && catNorm === activeNorm) hits += 40;
+        if (/\b(mirror|no face)\b/.test(iQuery) && catNorm.includes('mirror')) hits += 25;
+        if (queryNums.length === 0 && catNorm === 'mirror no face') {
+          /* mantem neutro se nao pediu numero nem mirror */
+        } else {
+          for (const num of queryNums) {
+            if (new RegExp(`\\b${num}\\b`).test(titleNorm)) hits += 70;
+          }
+        }
         if (hits > bestHits) {
           bestHits = hits;
           chosen = c;

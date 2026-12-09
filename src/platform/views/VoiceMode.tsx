@@ -388,7 +388,8 @@ const VOICE_TOOLS = [
             },
             influencerOrSceneQuery: {
               type: 'STRING',
-              description: 'Descrição da influenciadora ou ambiente da biblioteca, se mencionado (ex.: "influenciadora", "espelho", "quarto").',
+              description:
+                'Descrição ou número da imagem de referência/influenciadora/ambiente na Biblioteca (ex.: "imagem referencia 1", "imagem referencia 3", "influenciadora", "espelho").',
             },
             includeBothPair: {
               type: 'BOOLEAN',
@@ -729,7 +730,7 @@ COMO CONVERSAR (MUITO IMPORTANTE):
 
 NAVEGAÇÃO DENTRO DA PRÓPRIA ORBIEX (MUITO IMPORTANTE):
   - Você continua ativo e ouvindo enquanto o usuário navega pela Orbiex: ao abrir uma aba interna, a esfera vira um mini-painel no canto da tela e a conversa segue normalmente. NUNCA diga que a conversa vai encerrar.
-  - Se pedir para baixar só a imagem ("baixa a imagem", "baixa a foto do produto"), chame download_workflow_images imediatamente com includeBothPair=false (só passe includeBothPair=true quando ele pedir "as duas imagens" / "produto e influenciadora").
+  - Se pedir para baixar só a imagem ("baixa a imagem", "baixa a foto do produto"), chame download_workflow_images imediatamente com includeBothPair=false (só passe includeBothPair=true quando ele pedir "as duas imagens" / "produto e influenciadora"). Quando o usuário estiver em Mirror No Face ou pedir por número (ex.: "baixa a imagem referência 3", "baixa a referência 2"), passe influencerOrSceneQuery="imagem referencia 3" (com includeBothPair=false) ou clique em click_element_on_page(buttonText="Baixar IMAGEM REFERÊNCIA 3", surface="orbiex").
   - FILTROS DA BIBLIOTECA DE PROMPTS (OBRIGATÓRIO):
     * Sempre que o usuário disser "vai no filtro POV", "clica no filtro POV", "filtro POV", "filtro de Cabide", "coloca no filtro Animações", etc., ele está falando do botão de filtro de categoria DENTRO da Biblioteca de Prompts da Orbiex!
     * Chame IMEDIATAMENTE click_element_on_page(buttonText="Filtro POV", surface="orbiex") (ou open_destination(target="filtro POV")). NUNCA pesquise no Google e NUNCA abra o Google Flow por causa da palavra "POV" quando ele pedir "filtro"!

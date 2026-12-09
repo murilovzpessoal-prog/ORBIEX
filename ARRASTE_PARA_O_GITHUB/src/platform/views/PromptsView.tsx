@@ -24,6 +24,7 @@ import { usePrompts, type AdminPromptCard } from '../promptsStore';
 import { PromptVideo } from '../PromptVideo';
 import { isCurrentUserAdmin } from '../adminConfig';
 import { copyText as copyToClipboard } from '../clipboard';
+import { saveDataUrlToVault } from '../localMediaVault';
 
 export type PromptCategoryFilter =
   | 'Todos'
@@ -212,6 +213,17 @@ export function PromptsView({
         a.click();
         document.body.removeChild(a);
         window.URL.revokeObjectURL(blobUrl);
+        try {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string' && reader.result) {
+              void saveDataUrlToVault(name, blob.type || 'image/jpeg', reader.result, 'download');
+            }
+          };
+          reader.readAsDataURL(blob);
+        } catch {
+          /* ignore */
+        }
       })
       .catch(() => {
         const a = document.createElement('a');
@@ -618,13 +630,17 @@ export function PromptsView({
                           downloadInfluencer(
                             item.id,
                             resolveMediaUrl(item.mediaUrl),
-                            `${item.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${item.cardNum || item.id}.jpg`,
+                            `${item.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${
+                              item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
+                              item.cardNum ||
+                              item.id
+                            }.jpg`,
                             e
                           )
                         }
                         className="flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/70 text-white backdrop-blur-md transition-all duration-200 hover:scale-110 hover:border-[var(--mvz-gold)] hover:bg-black/90 shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
-                        title="Baixar Imagem de Referência"
-                        aria-label="Baixar Imagem"
+                        title={`Baixar ${item.title}`}
+                        aria-label={`Download rápido ${item.title}`}
                       >
                         {downloadedId === item.id ? (
                           <Check size={16} className="text-[#7fcf9f]" />
@@ -664,11 +680,16 @@ export function PromptsView({
                   {/* Botão Baixar Imagem (para referências) vs Copiar Prompt */}
                   {isDownloadableReference(item) ? (
                     <button
+                      aria-label={`Baixar ${item.title}`}
                       onClick={(e) =>
                         downloadInfluencer(
                           item.id,
                           resolveMediaUrl(item.mediaUrl),
-                          `${item.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${item.cardNum || item.id}.jpg`,
+                          `${item.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${
+                            item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
+                            item.cardNum ||
+                            item.id
+                          }.jpg`,
                           e
                         )
                       }
@@ -829,11 +850,16 @@ export function PromptsView({
                 {isDownloadableReference(activeModalPrompt) ? (
                   <div className="flex flex-1 flex-col gap-2 sm:flex-row">
                     <button
+                      aria-label={`Baixar ${activeModalPrompt.title}`}
                       onClick={(e) =>
                         downloadInfluencer(
                           activeModalPrompt.id,
                           resolveMediaUrl(activeModalPrompt.mediaUrl),
-                          `${activeModalPrompt.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${activeModalPrompt.cardNum || activeModalPrompt.id}.jpg`,
+                          `${activeModalPrompt.filterCategory.toLowerCase().replace(/\s+/g, '-')}-${
+                            activeModalPrompt.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
+                            activeModalPrompt.cardNum ||
+                            activeModalPrompt.id
+                          }.jpg`,
                           e
                         )
                       }

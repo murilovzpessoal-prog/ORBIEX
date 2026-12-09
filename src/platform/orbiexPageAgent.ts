@@ -328,9 +328,27 @@ function localScore(el: OrbiexScreenElement, input: OrbiexActionInput, anyModalO
   }
 
   if (meta.includes(q)) score += 90;
-  const qTokens = (cleanedFilterQ || q).split(' ').filter((t) => t.length > 2);
-  const hits = qTokens.filter((t) => meta.includes(t)).length;
+  const qTokens = (cleanedFilterQ || q).split(' ').filter((t) => t.length > 2 || /^\d+$/.test(t));
+  const hits = qTokens.filter((t) =>
+    /^\d+$/.test(t) ? new RegExp(`\\b${t}\\b`).test(meta) : meta.includes(t)
+  ).length;
   score += hits * 18;
+
+  // Desempate exato por número de referência/card (ex.: "Baixar IMAGEM REFERÊNCIA 3" -> ignora "Card 3" de IMAGEM REFERÊNCIA 1!)
+  const queryNums = q.match(/\b\d+\b/g) || [];
+  if (queryNums.length > 0 && !wantsFilter) {
+    const labelNorm = norm(el.label);
+    const titlePart = norm((el.context || '').replace(/\bcard\s+\d+\b/g, ' '));
+    const searchTitle = `${labelNorm} ${titlePart}`;
+    for (const num of queryNums) {
+      const rx = new RegExp(`\\b${num}\\b`);
+      if (rx.test(searchTitle)) {
+        score += 120;
+      } else if (/\breferencia\s+\d+\b/.test(searchTitle)) {
+        score -= 110;
+      }
+    }
+  }
   for (const group of SYNONYMS) {
     if (group.some((g) => q.includes(g)) && group.some((g) => meta.includes(g))) score += 30;
   }

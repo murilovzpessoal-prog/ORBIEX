@@ -282,7 +282,7 @@ export function PermissionsOnboardingModal() {
         role="dialog"
         aria-modal="true"
         aria-label={step === 'terms' ? 'Permissões do Agente Orbiex' : 'Extensão Orbiex Copilot'}
-        className="relative flex w-full max-w-[348px] sm:max-w-lg max-h-[78vh] [@supports(height:100dvh)]:max-h-[80dvh] sm:max-h-[90vh] flex-col overflow-hidden rounded-[22px] sm:rounded-[28px] border border-[var(--mvz-gold)]/35 bg-gradient-to-b from-[#12100b] via-[#0b0a08] to-[#060605] shadow-[0_30px_90px_rgba(0,0,0,0.95)]"
+        className="relative flex w-full max-w-[348px] sm:max-w-lg max-h-[76vh] sm:max-h-[90vh] flex-col overflow-hidden rounded-[22px] sm:rounded-[28px] border border-[var(--mvz-gold)]/35 bg-gradient-to-b from-[#12100b] via-[#0b0a08] to-[#060605] shadow-[0_30px_90px_rgba(0,0,0,0.95)]"
       >
         <div className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-[var(--mvz-gold)]/15 blur-[80px]" />
 

@@ -71,6 +71,22 @@ function computeCommission(priceStr, rateStr) {
   };
 }
 
+function normalizeCountry(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'estados unidos' || s === 'eua' || s === 'usa' || s === 'us') return 'Estados Unidos';
+  if (s === 'espanha' || s === 'spain' || s === 'es') return 'Espanha';
+  if (s === 'reino unido' || s === 'uk' || s === 'gb' || s.includes('inglaterra')) return 'Reino Unido';
+  return 'Brasil';
+}
+
+function resolveLanguageForCountry(country, rawLang) {
+  const clean = String(rawLang || '').trim();
+  if (clean) return clean;
+  if (country === 'Estados Unidos' || country === 'Reino Unido') return 'Inglês';
+  if (country === 'Espanha') return 'Espanhol';
+  return 'Português';
+}
+
 function normalizeUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '#';
@@ -190,18 +206,26 @@ module.exports = async function handler(req, res) {
       const body = req.body || {};
       const name = String(body.name || '').trim();
       const image = String(body.image || '').trim();
-      const rawPrice = String(body.suggestedPrice || body.price || '').trim();
+      const country = normalizeCountry(body.country || body.market);
+      const isInternational =
+        country === 'Estados Unidos' || country === 'Espanha' || country === 'Reino Unido';
+      const language = resolveLanguageForCountry(country, body.language);
+      const rawPrice = String(body.suggestedPrice ?? body.price ?? '').trim();
       const rawLink = String(body.link || body.url || '').trim();
 
       if (!name) return res.status(400).json({ success: false, error: 'Informe o nome do produto.' });
       if (!image) return res.status(400).json({ success: false, error: 'Adicione a imagem do produto.' });
-      if (!rawPrice) return res.status(400).json({ success: false, error: 'Informe o valor do produto.' });
+      if (!isInternational && !rawPrice) {
+        return res.status(400).json({ success: false, error: 'Informe o valor do produto.' });
+      }
       if (!rawLink) return res.status(400).json({ success: false, error: 'Informe o link do produto.' });
 
       const now = Date.now();
       const id = String(body.id || `global-${now}`);
-      const suggestedPrice = formatPriceBRL(rawPrice);
-      const comm = computeCommission(suggestedPrice, body.commissionRate || '20%');
+      const suggestedPrice = isInternational ? '' : formatPriceBRL(rawPrice);
+      const comm = isInternational
+        ? { rate: String(body.commissionRate || '20%').trim() || '20%', amount: '' }
+        : computeCommission(suggestedPrice, body.commissionRate || '20%');
       const category = String(body.category || 'Fitness').trim() || 'Fitness';
 
       const product = {
@@ -210,18 +234,25 @@ module.exports = async function handler(req, res) {
         category,
         image,
         score: Number(body.score) || 97,
-        sales: String(body.sales || 'Lançamento Oficial Orbiex'),
+        sales: String(body.sales || (isInternational ? `Catálogo ${country}` : 'Lançamento Oficial Orbiex')),
         suggestedPrice,
-        costPrice: 'R$ 19,90',
+        costPrice: isInternational ? '' : 'R$ 19,90',
         margin: '72%',
         commissionRate: comm.rate,
         commissionAmount: comm.amount,
+        country,
+        language,
+        hidePrice: isInternational,
         angle:
           String(body.angle || '').trim() ||
-          `Mostre os detalhes de ${name} no corpo destacando acabamento e valor de ${suggestedPrice}.`,
+          (isInternational
+            ? `Mostre os detalhes de ${name} destacando acabamento e diferenciais para o mercado de ${country} (${language}).`
+            : `Mostre os detalhes de ${name} no corpo destacando acabamento e valor de ${suggestedPrice}.`),
         hook:
           String(body.hook || '').trim() ||
-          `Esse achado viral acabou de entrar no catálogo: ${name} por ${suggestedPrice}.`,
+          (isInternational
+            ? `Esse achado viral para ${country} (${language}) acabou de entrar no catálogo: ${name}.`
+            : `Esse achado viral acabou de entrar no catálogo: ${name} por ${suggestedPrice}.`),
         link: normalizeUrl(rawLink),
         isCustom: false,
         isGlobalAdmin: true,

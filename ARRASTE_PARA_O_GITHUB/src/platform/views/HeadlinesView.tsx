@@ -1314,10 +1314,12 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                       </div>
                     )}
 
-                    {/* Preço flutuante no rodapé da imagem */}
+                    {/* Preço ou país/idioma flutuante no rodapé da imagem */}
                     <div className="absolute bottom-3 left-3 z-10">
                       <span className="rounded-lg border border-white/10 bg-black/80 px-2.5 py-1 text-[12px] font-extrabold text-white backdrop-blur-md">
-                        {prod.suggestedPrice}
+                        {prod.suggestedPrice && !prod.hidePrice
+                          ? prod.suggestedPrice
+                          : `${prod.country || 'Internacional'} • ${prod.language || 'Inglês'}`}
                       </span>
                     </div>
                   </div>

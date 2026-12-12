@@ -8,6 +8,7 @@ import {
   EyeOff,
   FileText,
   Film,
+  Globe,
   ImagePlus,
   Link2,
   Loader2,
@@ -33,8 +34,11 @@ import {
   isCurrentUserAdmin,
 } from '../adminConfig';
 import {
+  getProductMarketMeta,
   normalizeProductLink,
+  PRODUCT_MARKETS,
   useProducts,
+  type ProductCountry,
 } from '../productsStore';
 import {
   isImgurPageUrl,
@@ -128,6 +132,7 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
 
   // ── Aba Produto Global ─────────────────────────────────────────────
   const [prodName, setProdName] = useState('');
+  const [prodCountry, setProdCountry] = useState<ProductCountry>('Brasil');
   const [prodPrice, setProdPrice] = useState('');
   const [prodLink, setProdLink] = useState('');
   const [prodImage, setProdImage] = useState('');
@@ -264,6 +269,9 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
     }
   };
 
+  const selectedMarket = getProductMarketMeta(prodCountry);
+  const hideProdPrice = selectedMarket.hidePrice;
+
   const handlePublishProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setProdNotice(null);
@@ -271,8 +279,13 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
       setProdNotice({ ok: false, text: 'Adicione ou cole a imagem do produto antes de publicar.' });
       return;
     }
-    if (!prodName.trim() || !prodPrice.trim() || !prodLink.trim()) {
-      setProdNotice({ ok: false, text: 'Preencha nome, valor e link do produto.' });
+    if (!prodName.trim() || (!hideProdPrice && !prodPrice.trim()) || !prodLink.trim()) {
+      setProdNotice({
+        ok: false,
+        text: hideProdPrice
+          ? 'Preencha nome e link do produto.'
+          : 'Preencha nome, valor e link do produto.',
+      });
       return;
     }
 
@@ -281,9 +294,11 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
       const result = await publishGlobalProduct({
         name: prodName,
         image: prodImage,
-        price: prodPrice,
+        price: hideProdPrice ? '' : prodPrice,
         link: prodLink,
         category: prodCategory,
+        country: selectedMarket.country,
+        language: selectedMarket.language,
         commissionRate: prodCommission,
       });
 
@@ -294,7 +309,7 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
 
       setProdNotice({
         ok: true,
-        text: `Produto "${result.product?.name}" publicado! Ele já aparece para todos os usuários na aba Produtos.`,
+        text: `Produto "${result.product?.name}" (${selectedMarket.flag} ${selectedMarket.badgeText}) publicado! Ele já aparece para todos os usuários na aba Produtos.`,
       });
       setProdName('');
       setProdPrice('');
@@ -819,20 +834,63 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                  Valor *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={prodPrice}
-                  onChange={(e) => setProdPrice(e.target.value)}
-                  placeholder="R$ 89,90"
-                  className="mvz-input h-11 w-full px-3.5 text-sm text-white"
-                />
+            {/* Pergunta de Idioma / País do Produto */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/75">
+                <Globe size={13} className="text-[var(--mvz-gold)]" />
+                <span>Qual idioma / país é este produto? *</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {PRODUCT_MARKETS.map((m) => {
+                  const active = prodCountry === m.country;
+                  return (
+                    <button
+                      key={m.country}
+                      type="button"
+                      onClick={() => {
+                        setProdCountry(m.country);
+                        if (m.hidePrice) setProdPrice('');
+                      }}
+                      className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition ${
+                        active
+                          ? 'border-[var(--mvz-gold)] bg-[var(--mvz-gold)]/15 text-white shadow-[0_0_16px_rgba(212,175,55,0.18)]'
+                          : 'border-white/10 bg-black/45 text-white/70 hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 text-[12px] font-bold">
+                        <span>{m.flag}</span>
+                        <span>{m.country}</span>
+                      </span>
+                      <span className="mt-0.5 text-[10px] text-white/55">
+                        Idioma: {m.language}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+              {hideProdPrice && (
+                <p className="mt-1.5 text-[11px] font-medium text-[var(--mvz-gold-light)]/90">
+                  {selectedMarket.flag} {selectedMarket.country} selecionado ({selectedMarket.language}) — campo de preço ocultado automaticamente e filtro/selo exibido no card.
+                </p>
+              )}
+            </div>
+
+            <div className={`grid grid-cols-1 gap-3 ${hideProdPrice ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+              {!hideProdPrice && (
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
+                    Valor *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={prodPrice}
+                    onChange={(e) => setProdPrice(e.target.value)}
+                    placeholder="R$ 89,90"
+                    className="mvz-input h-11 w-full px-3.5 text-sm text-white"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
@@ -948,8 +1006,22 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-bold text-white">{p.name}</div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--mvz-muted)]">
-                        <span className="font-bold text-[var(--mvz-gold-light)]">{p.suggestedPrice}</span>
-                        <span>•</span>
+                        {(() => {
+                          const market = getProductMarketMeta(p.country);
+                          if (!market.hidePrice) return null;
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--mvz-gold)]/35 bg-[var(--mvz-gold)]/10 px-2 py-0.5 text-[10px] font-bold text-[var(--mvz-gold-light)]">
+                              <span>{market.flag}</span>
+                              <span>{market.country}</span>
+                            </span>
+                          );
+                        })()}
+                        {p.suggestedPrice && !p.hidePrice && (
+                          <>
+                            <span className="font-bold text-[var(--mvz-gold-light)]">{p.suggestedPrice}</span>
+                            <span>•</span>
+                          </>
+                        )}
                         <span>{p.category}</span>
                         <span>•</span>
                         <a

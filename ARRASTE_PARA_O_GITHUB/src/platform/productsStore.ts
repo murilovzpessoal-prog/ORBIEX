@@ -14,6 +14,64 @@ export type ProductCategory =
   | 'Plus Size'
   | 'Externo';
 
+export type ProductCountry = 'Brasil' | 'Estados Unidos' | 'Espanha' | 'Reino Unido';
+
+export interface ProductMarketMeta {
+  country: ProductCountry;
+  flag: string;
+  language: string;
+  badgeText: string;
+  hidePrice: boolean;
+}
+
+export const PRODUCT_MARKETS: readonly ProductMarketMeta[] = [
+  {
+    country: 'Brasil',
+    flag: '🇧🇷',
+    language: 'Português',
+    badgeText: 'Brasil • Português',
+    hidePrice: false,
+  },
+  {
+    country: 'Estados Unidos',
+    flag: '🇺🇸',
+    language: 'Inglês',
+    badgeText: 'Estados Unidos • Inglês',
+    hidePrice: true,
+  },
+  {
+    country: 'Espanha',
+    flag: '🇪🇸',
+    language: 'Espanhol',
+    badgeText: 'Espanha • Espanhol',
+    hidePrice: true,
+  },
+  {
+    country: 'Reino Unido',
+    flag: '🇬🇧',
+    language: 'Inglês',
+    badgeText: 'Reino Unido • Inglês',
+    hidePrice: true,
+  },
+] as const;
+
+export function normalizeProductCountry(raw?: string): ProductCountry {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'estados unidos' || s === 'eua' || s === 'usa' || s === 'us') return 'Estados Unidos';
+  if (s === 'espanha' || s === 'spain' || s === 'es') return 'Espanha';
+  if (s === 'reino unido' || s === 'uk' || s === 'gb' || s.includes('inglaterra')) return 'Reino Unido';
+  return 'Brasil';
+}
+
+export function getProductMarketMeta(raw?: string): ProductMarketMeta {
+  const country = normalizeProductCountry(raw);
+  return PRODUCT_MARKETS.find((m) => m.country === country) || PRODUCT_MARKETS[0];
+}
+
+export function isInternationalProductCountry(raw?: string): boolean {
+  return getProductMarketMeta(raw).hidePrice;
+}
+
 export interface WinningProduct {
   id: string;
   name: string;
@@ -29,6 +87,9 @@ export interface WinningProduct {
   angle: string;
   hook: string;
   link: string;
+  country?: ProductCountry | string;
+  language?: string;
+  hidePrice?: boolean;
   isCustom?: boolean;
   isGlobalAdmin?: boolean;
   createdAt?: number;
@@ -693,9 +754,11 @@ export async function fetchGlobalProducts(force = false): Promise<WinningProduct
 export async function publishGlobalProduct(input: {
   name: string;
   image: string;
-  price: string;
+  price?: string;
   link: string;
   category?: string;
+  country?: string;
+  language?: string;
   commissionRate?: string;
   angle?: string;
   hook?: string;
@@ -706,15 +769,25 @@ export async function publishGlobalProduct(input: {
 
   const cleanName = input.name.trim();
   const cleanImage = input.image.trim();
-  const cleanPrice = formatBRLPrice(input.price);
+  const market = getProductMarketMeta(input.country);
+  const international = market.hidePrice;
+  const rawPrice = String(input.price || '').trim();
+  const cleanPrice = international ? '' : formatBRLPrice(rawPrice);
   const cleanLink = normalizeProductLink(input.link);
 
-  if (!cleanName || !cleanImage || !input.price.trim() || !input.link.trim()) {
-    return { ok: false, error: 'Preencha imagem, nome, valor e link do produto.' };
+  if (!cleanName || !cleanImage || (!international && !rawPrice) || !input.link.trim()) {
+    return {
+      ok: false,
+      error: international
+        ? 'Preencha imagem, nome e link do produto.'
+        : 'Preencha imagem, nome, valor e link do produto.',
+    };
   }
 
   const now = Date.now();
-  const comm = computeAffiliateCommission(cleanPrice, input.commissionRate || '20%');
+  const comm = international
+    ? { rate: input.commissionRate?.trim() || '20%', amount: '' }
+    : computeAffiliateCommission(cleanPrice, input.commissionRate || '20%');
   const category = input.category?.trim() || 'Fitness';
   const payloadProduct: WinningProduct = {
     id: `global-${now}`,
@@ -722,18 +795,25 @@ export async function publishGlobalProduct(input: {
     category,
     image: cleanImage,
     score: 97,
-    sales: 'Lançamento Oficial Orbiex',
+    sales: international ? `Catálogo ${market.country}` : 'Lançamento Oficial Orbiex',
     suggestedPrice: cleanPrice,
-    costPrice: 'R$ 19,90',
+    costPrice: international ? '' : 'R$ 19,90',
     margin: '72%',
     commissionRate: comm.rate,
     commissionAmount: comm.amount,
+    country: market.country,
+    language: input.language?.trim() || market.language,
+    hidePrice: international,
     angle:
       input.angle?.trim() ||
-      `Mostre os detalhes de ${cleanName} no corpo destacando acabamento e valor de ${cleanPrice}.`,
+      (international
+        ? `Mostre os detalhes de ${cleanName} destacando acabamento e diferenciais para o mercado de ${market.country} (${market.language}).`
+        : `Mostre os detalhes de ${cleanName} no corpo destacando acabamento e valor de ${cleanPrice}.`),
     hook:
       input.hook?.trim() ||
-      `Esse achado viral acabou de entrar no catálogo: ${cleanName} por ${cleanPrice}.`,
+      (international
+        ? `Esse achado viral para ${market.country} (${market.language}) acabou de entrar no catálogo: ${cleanName}.`
+        : `Esse achado viral acabou de entrar no catálogo: ${cleanName} por ${cleanPrice}.`),
     link: cleanLink,
     isCustom: false,
     isGlobalAdmin: true,
@@ -921,26 +1001,35 @@ export function addCustomProduct(data: {
   suggestedPrice?: string;
   costPrice?: string;
   commissionRate?: string;
+  country?: string;
+  language?: string;
   angle?: string;
   hook?: string;
   link?: string;
 }): WinningProduct {
   const custom = getCustomProducts();
   const id = `custom-${Date.now()}`;
-  const price = formatBRLPrice(data.suggestedPrice?.trim() || 'R$ 49,90');
-  const comm = computeAffiliateCommission(price, data.commissionRate || data.costPrice);
+  const market = getProductMarketMeta(data.country);
+  const international = market.hidePrice;
+  const price = international ? '' : formatBRLPrice(data.suggestedPrice?.trim() || 'R$ 49,90');
+  const comm = international
+    ? { rate: data.commissionRate?.trim() || '20%', amount: '' }
+    : computeAffiliateCommission(price, data.commissionRate || data.costPrice);
   const newProduct: WinningProduct = {
     id,
     name: data.name.trim().toUpperCase(),
     category: data.category || 'Externo',
     image: data.image.trim(),
     score: 98,
-    sales: 'Produto Externo',
+    sales: international ? `Produto ${market.country}` : 'Produto Externo',
     suggestedPrice: price,
-    costPrice: data.costPrice?.trim() || 'R$ 15,00',
+    costPrice: international ? '' : data.costPrice?.trim() || 'R$ 15,00',
     margin: '70%',
     commissionRate: comm.rate,
     commissionAmount: comm.amount,
+    country: market.country,
+    language: data.language?.trim() || market.language,
+    hidePrice: international,
     angle: data.angle?.trim() || 'Visual de alto impacto com apelo imediato no TikTok Shop.',
     hook: data.hook?.trim() || `Você não vai acreditar no caimento dessa peça: ${data.name}!`,
     link: normalizeProductLink(data.link),

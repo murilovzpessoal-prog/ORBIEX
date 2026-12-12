@@ -764,7 +764,7 @@ export async function runStartVideoWorkflow(opts: {
     ok: true,
     flowUrl: flowReady.url || GOOGLE_FLOW_URL,
     product,
-    summary: `Fluxo iniciado! Peguei "${product.name}" (${reasonTxt}, ${product.category}, ${product.suggestedPrice}), ${imgStatus}. Pergunte agora ao usuário qual formato ele quer fazer (ex.: POV, Animações, Trocas, Cabide, Mirror No Face) e qual prompt ou números de prompt da Biblioteca deseja usar. Outras opções recentes: ${alternatives.slice(0, 3).join(', ')}.`,
+    summary: `Fluxo iniciado! Peguei "${product.name}" (${reasonTxt}, ${product.category}, ${product.suggestedPrice && !product.hidePrice ? product.suggestedPrice : `${product.country || 'Internacional'} • ${product.language || 'Inglês'}`}), ${imgStatus}. Pergunte agora ao usuário qual formato ele quer fazer (ex.: POV, Animações, Trocas, Cabide, Mirror No Face) e qual prompt ou números de prompt da Biblioteca deseja usar. Outras opções recentes: ${alternatives.slice(0, 3).join(', ')}.`,
   };
 }
 
@@ -795,6 +795,6 @@ export async function listProductsOrPromptsForVoice(opts: {
   await withQuickTimeout(fetchGlobalProducts(false), [], 1200);
   const prods = getAllProducts()
     .slice(0, 6)
-    .map((p, idx) => `${idx + 1}. ${p.name} (${p.category}, ${p.suggestedPrice}, score ${p.score})`);
+    .map((p, idx) => `${idx + 1}. ${p.name} (${p.category}, ${p.suggestedPrice && !p.hidePrice ? p.suggestedPrice : `${p.country || 'Internacional'} • ${p.language || 'Inglês'}`}, score ${p.score})`);
   return `Produtos disponíveis: ${prods.join('; ')}.`;
 }

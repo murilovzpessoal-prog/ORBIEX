@@ -1047,7 +1047,9 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                           {prod.name}
                         </div>
                         <div className="text-[10.5px] font-bold text-[var(--mvz-gold)] mt-0.5">
-                          {prod.suggestedPrice || 'R$ 49,90'}
+                          {prod.suggestedPrice && !prod.hidePrice
+                            ? prod.suggestedPrice
+                            : `${prod.country || 'Internacional'} • ${prod.language || 'Inglês'}`}
                         </div>
                       </div>
                     </div>

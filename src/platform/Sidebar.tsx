@@ -97,27 +97,19 @@ export function Sidebar({
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* ── Top Brand Header: com respiro generoso e proporção profissional ── */}
-        <div className="flex items-center justify-between px-6 pt-7 pb-6 border-b border-[var(--mvz-line)]/50">
+        {/* ── Top Brand Header: logo centralizada sem texto ── */}
+        <div className="relative flex items-center justify-center px-6 pt-7 pb-6 border-b border-[var(--mvz-line)]/50">
           <button
             onClick={() => go('home')}
-            className="group flex items-center gap-3 transition-opacity hover:opacity-95"
+            className="group flex items-center justify-center transition-opacity hover:opacity-95"
             aria-label="Ir para o início"
           >
-            <Logo size={38} />
-            <div className="leading-tight text-left">
-              <div className="text-[17px] font-black tracking-tight text-white group-hover:text-[var(--mvz-gold-light)] transition-colors">
-                Orbiex
-              </div>
-              <div className="mt-0.5 text-[9px] font-extrabold uppercase tracking-[0.24em] mvz-grad-text">
-                AI Agent
-              </div>
-            </div>
+            <Logo size={42} />
           </button>
 
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-white/50 hover:bg-white/5 hover:text-white lg:hidden"
+            className="absolute right-4 rounded-lg p-1.5 text-white/50 hover:bg-white/5 hover:text-white lg:hidden"
             aria-label="Fechar menu"
           >
             <X size={16} />

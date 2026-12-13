@@ -98,13 +98,13 @@ export function Sidebar({
         }`}
       >
         {/* ── Top Brand Header: logo centralizada sem texto ── */}
-        <div className="relative flex items-center justify-center px-6 pt-7 pb-6 border-b border-[var(--mvz-line)]/50">
+        <div className="relative flex items-center justify-center px-6 pt-6 pb-5 border-b border-[var(--mvz-line)]/50">
           <button
             onClick={() => go('home')}
             className="group flex items-center justify-center transition-opacity hover:opacity-95"
             aria-label="Ir para o início"
           >
-            <Logo size={42} />
+            <Logo size={54} />
           </button>
 
           <button

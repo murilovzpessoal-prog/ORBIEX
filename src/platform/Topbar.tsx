@@ -62,9 +62,13 @@ export function Topbar({
         {view === 'agent' && (
           <button
             onClick={onNewChat}
-            className="mvz-btn-grad hidden h-9 items-center gap-1.5 px-4 text-[13px] font-bold sm:flex shadow-md"
+            aria-label="Nova conversa"
+            title="Nova conversa"
+            className="mvz-btn-grad flex h-9 items-center gap-1.5 px-3 sm:px-4 text-[12px] sm:text-[13px] font-bold shadow-md"
           >
-            <Plus size={15} strokeWidth={2.4} /> Nova conversa
+            <Plus size={15} strokeWidth={2.4} />
+            <span className="hidden sm:inline">Nova conversa</span>
+            <span className="sm:hidden">Nova</span>
           </button>
         )}
         <button className="relative flex h-9 w-9 items-center justify-center rounded-full text-white/70 hover:bg-white/5" aria-label="Notificações">

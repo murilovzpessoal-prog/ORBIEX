@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   FolderOpen,
   Image as ImageIcon,
@@ -926,6 +927,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     if (s.startsWith('orbiex')) return 'orbiex';
     if (s.includes('site') || s.includes('extern')) return 'external';
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return 'external';
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && isMobileDevice() && !isCopilotInstalled()) {
+      return 'orbiex';
+    }
     if (lastSurfaceRef.current) return lastSurfaceRef.current;
     return 'orbiex';
   }, []);
@@ -1882,9 +1886,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (!(await hasExtension())) {
                     if (isMobile) {
-                      const extLooksExternal = /(novo projeto|new project|gerar|generate|frames|frame|export|flow|kling|tiktok|capcut)/i.test(
-                        btnName
-                      );
+                      const fullHint = `${btnName} ${userInstruction}`;
+                      const extLooksExternal =
+                        /(novo projeto|new project|flow|kling|tiktok|capcut|midjourney|runway)/i.test(fullHint) &&
+                        !/orbiex|filtro|produto|prompt|gerador/i.test(fullHint);
                       if (document.visibilityState === 'visible' && !extLooksExternal) {
                         const localFallback = await orbiexSmartAction({
                           actionType: 'click',
@@ -1894,6 +1899,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                           currentViewLabel: currentViewRef.current,
                         });
                         if (localFallback.ok) {
+                          setCompact(true);
                           window.setTimeout(() => setActionBanner(null), 2600);
                           reply(`${localFallback.message} na Orbiex${viewInfo()}.`);
                           continue;
@@ -2000,6 +2006,26 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
                   if (!(await hasExtension())) {
                     if (isMobile) {
+                      if (
+                        document.visibilityState === 'visible' &&
+                        !/flow|kling|tiktok|capcut|canva/i.test(`${fieldHint} ${userInstruction}`)
+                      ) {
+                        const localType = await orbiexSmartAction({
+                          actionType: 'type',
+                          target: fieldHint,
+                          spatialHint,
+                          userInstruction,
+                          textToType: text,
+                          pressEnter: Boolean(args.pressEnterAfter),
+                          currentViewLabel: currentViewRef.current,
+                        });
+                        if (localType.ok) {
+                          setCompact(true);
+                          window.setTimeout(() => setActionBanner(null), 2600);
+                          reply(`${localType.message}`);
+                          continue;
+                        }
+                      }
                       setAgentClipboard(text);
                       void copyText(text).catch(() => false);
                       const destFallback = lastOpenedExternalRef.current || {
@@ -2113,6 +2139,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 // 4. Baixar / Preparar as 2 Imagens (Produto + Influenciadora/Ambiente)
                 if (fnName === 'download_workflow_images') {
                   prevExternalClick = false;
+                  setCompact(true);
                   setActionBanner({ label: 'Baixando imagens de referência...', openedAuto: true });
                   const dl = await downloadOrOpenWorkflowImages({
                     productQuery: args.productQuery ? String(args.productQuery) : undefined,
@@ -3070,8 +3097,27 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   <p className="text-[11px] text-white/55">Pronta para subir no Google Flow</p>
                 </div>
               </div>
+              {localMediaCard.promptText && (
+                <div className="rounded-xl border border-white/10 bg-black/50 p-2.5 space-y-2">
+                  <p className="line-clamp-2 text-[10.5px] leading-relaxed text-white/75">
+                    {localMediaCard.promptText}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await copyText(localMediaCard.promptText!);
+                      setAgentClipboard(localMediaCard.promptText!);
+                      setLocalMediaCard((p) => (p ? { ...p, statusText: 'Prompt copiado! Abra o Flow e cole.' } : null));
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--mvz-gold)]/45 bg-[var(--mvz-gold)]/15 px-2.5 py-1.5 text-[11px] font-bold text-[#f4d77a] hover:bg-[var(--mvz-gold)]/25"
+                  >
+                    <Copy size={12} />
+                    <span>Copiar Prompt p/ Colar</span>
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
-                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
                   <button
                     type="button"
                     onClick={() => void shareLocalImageOnMobile(localMediaCard.image!)}
@@ -3080,6 +3126,15 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     <Share2 size={13} />
                     <span>Compartilhar</span>
                   </button>
+                ) : (
+                  <a
+                    href={localMediaCard.image.dataUrl}
+                    download={localMediaCard.image.name || 'produto-orbiex.jpg'}
+                    className="mvz-btn-grad flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-black uppercase"
+                  >
+                    <Download size={13} />
+                    <span>Baixar Foto</span>
+                  </a>
                 )}
                 <button
                   type="button"
@@ -3193,15 +3248,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         <div
           data-orbiex-voice-ui="1"
           title={statusTitle}
-          className="mvz-fade-up fixed bottom-4 right-4 z-[200] flex items-center gap-1.5 rounded-full border border-[var(--mvz-gold)]/35 bg-[#0a0907]/95 py-1 pl-1 pr-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.7),0_0_16px_rgba(212,175,55,0.15)] backdrop-blur-xl"
+          className="mvz-fade-up fixed bottom-4 right-4 z-[200] flex max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full border border-[var(--mvz-gold)]/35 bg-[#0a0907]/95 py-1 pl-1.5 pr-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.7),0_0_16px_rgba(212,175,55,0.15)] backdrop-blur-xl"
         >
           <button
             type="button"
             onClick={onOrbClick}
             aria-label={`Orbiex Voice · ${PHASE_LABEL[phase]}`}
-            className="relative h-9 w-9 shrink-0 cursor-pointer rounded-full outline-none"
+            className="relative flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full pr-1.5 outline-none"
           >
-            <canvas ref={canvasRef} style={{ width: 36, height: 36 }} />
+            <canvas ref={canvasRef} style={{ width: 34, height: 34 }} />
+            <span className="max-w-[115px] truncate text-[11px] font-bold tracking-tight text-white/90">
+              {phase === 'listening'
+                ? 'Ouvindo...'
+                : phase === 'thinking'
+                ? 'Executando...'
+                : phase === 'speaking'
+                ? 'Respondendo...'
+                : phase === 'paused'
+                ? 'Pausado'
+                : phase === 'connecting'
+                ? 'Conectando...'
+                : 'Reconectar'}
+            </span>
             {phase === 'error' && <span className="absolute right-0 top-0 h-2 w-2 rounded-full bg-rose-500" />}
           </button>
           <button
@@ -3240,39 +3308,82 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     <div data-orbiex-voice-ui="1" className="mvz-fade-up fixed inset-0 z-[200] flex flex-col items-center justify-between bg-[#050505]/[0.97] px-6 py-8 backdrop-blur-xl">
       <div className="h-2" />
 
-      <div className="flex flex-1 flex-col items-center justify-center">
+      <div className="flex flex-1 flex-col items-center justify-center w-full max-w-xl">
         <button
           type="button"
           onClick={onOrbClick}
           aria-label="Esfera de voz Orbiex"
           className="relative cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--mvz-gold)]"
         >
-          <canvas ref={canvasRef} style={{ width: 340, height: 340 }} className="max-h-[86vw] max-w-[86vw]" />
+          <canvas ref={canvasRef} style={{ width: 340, height: 340 }} className="h-[220px] w-[220px] sm:h-[300px] sm:w-[300px]" />
         </button>
 
-        <div className="mt-6 min-h-[110px] w-full max-w-xl text-center">
+        <div className="mt-4 sm:mt-6 min-h-[92px] w-full max-w-xl text-center">
           {phase === 'error' ? (
             <p className="text-[14px] leading-relaxed text-rose-300/90">{errorMsg}</p>
           ) : agentCaption && (phase === 'speaking' || phase === 'listening') ? (
-            <p className="mx-auto max-h-[150px] overflow-y-auto text-[16px] leading-relaxed text-white/90">{agentCaption}</p>
+            <p className="mx-auto max-h-[130px] overflow-y-auto text-[15px] sm:text-[16px] leading-relaxed text-white/90">{agentCaption}</p>
           ) : userCaption ? (
-            <p className="text-[18px] font-medium leading-relaxed text-white">“{userCaption}”</p>
+            <p className="text-[16px] sm:text-[18px] font-medium leading-relaxed text-white">“{userCaption}”</p>
           ) : phase === 'listening' ? (
-            <p className="text-[17px] text-white/70">{userName ? `Olá, ${userName}. ` : 'Olá. '}Pode falar, estou ouvindo.</p>
+            <p className="text-[16px] sm:text-[17px] text-white/70">{userName ? `Olá, ${userName}. ` : 'Olá. '}Pode falar, estou ouvindo.</p>
           ) : null}
-          <p className="mt-3 text-[11.5px] text-white/35">{hint}</p>
+          <p className="mt-2.5 text-[11px] text-white/35">{hint}</p>
 
           {actionBanner && (
-            <div className="mt-4 flex justify-center">
+            <div className="mt-3.5 flex justify-center">
               {renderInteractiveActionBanner(false)}
             </div>
           )}
 
-          {localMediaCard && <div className="mt-4 flex justify-center">{renderLocalMediaCard()}</div>}
+          {localMediaCard && <div className="mt-3.5 flex justify-center">{renderLocalMediaCard()}</div>}
         </div>
       </div>
 
-      <div className="flex w-full items-center justify-center gap-5">
+      <div className="flex w-full max-w-md flex-col items-center gap-3.5">
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onNavigateRef.current?.('products');
+              currentViewRef.current = 'Produtos Campeões';
+              setCompact(true);
+            }}
+            className="rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-semibold text-white/85 hover:border-[var(--mvz-gold)]/50 hover:text-white"
+          >
+            Produtos
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onNavigateRef.current?.('prompts');
+              currentViewRef.current = 'Biblioteca de Prompts';
+              setCompact(true);
+            }}
+            className="rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-semibold text-white/85 hover:border-[var(--mvz-gold)]/50 hover:text-white"
+          >
+            Prompts
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onNavigateRef.current?.('prompt-gen');
+              currentViewRef.current = 'Gerador de Prompts';
+              setCompact(true);
+            }}
+            className="rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-semibold text-white/85 hover:border-[var(--mvz-gold)]/50 hover:text-white"
+          >
+            Gerar Prompt
+          </button>
+          <button
+            type="button"
+            onClick={() => openExternalFromBannerOrRef('https://labs.google/fx/pt/tools/flow', 'Google Flow')}
+            className="rounded-full border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/12 px-3 py-1.5 text-[11px] font-bold text-[#f4d77a]"
+          >
+            Google Flow
+          </button>
+        </div>
+        <div className="flex w-full items-center justify-center gap-5">
         <button
           type="button"
           onClick={toggleMute}
@@ -3300,6 +3411,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         >
           <X size={24} />
         </button>
+        </div>
       </div>
     </div>
   );

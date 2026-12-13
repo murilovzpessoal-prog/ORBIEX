@@ -79,6 +79,15 @@ const ICON_MEANING: Record<string, string> = {
   'message-square': 'chat',
   puzzle: 'extensão copilot',
   square: 'parar',
+  globe: 'país / idioma',
+  'sliders-horizontal': 'filtros',
+  filter: 'filtro',
+  'wand-2': 'gerar prompt',
+  video: 'vídeo',
+  flame: 'em alta',
+  'trending-up': 'tendências',
+  'share-2': 'compartilhar',
+  package: 'produtos',
 };
 
 function norm(s: string): string {
@@ -200,12 +209,21 @@ export function scanOrbiexScreen(): OrbiexScreenElement[] {
     if (seen.has(el) || isInsideVoiceUI(el)) continue;
     const editable = isEditable(el);
     if (!editable && !isClickable(el)) continue;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') continue;
     if (!isVisibleBox(el)) continue;
     // evita registrar filho e pai clicáveis ao mesmo tempo
     const parentClickable = el.parentElement?.closest('button, a, [role="button"]') as HTMLElement | null;
     if (!editable && parentClickable && parentClickable !== el && !isInsideVoiceUI(parentClickable)) continue;
     const rect = el.getBoundingClientRect();
-    const isFilterChip = el.hasAttribute('data-prompt-filter') || Boolean(el.closest('[data-prompt-filters-bar]'));
+    const isFilterChip =
+      el.hasAttribute('data-prompt-filter') ||
+      el.hasAttribute('data-product-filter') ||
+      el.hasAttribute('data-country-filter') ||
+      Boolean(el.closest('[data-prompt-filters-bar]'));
+    const inHorizScrollStrip = isFilterChip || Boolean(el.closest('.overflow-x-auto'));
+    // Ignora sidebar/menu lateral recolhido fora da tela no mobile (-translate-x-full)
+    if (el.closest('aside') && rect.right <= 2) continue;
+    if (!inHorizScrollStrip && (rect.right <= 2 || rect.left >= vw - 2)) continue;
     if (rect.width > vw * 0.95 && rect.height > vh * 0.8) continue;
     if (!isFilterChip && (rect.bottom < -vh * 1.2 || rect.top > vh * 2.2)) continue; // limite de alcance
     seen.add(el);
@@ -307,7 +325,7 @@ function localScore(el: OrbiexScreenElement, input: OrbiexActionInput, anyModalO
     (el.context || '').includes('Filtro da Biblioteca de Prompts') ||
     el.label
       .split('|')
-      .some((part) => norm(part).startsWith('filtro '));
+      .some((part) => /^(filtro|país|pais|categoria)\b/.test(norm(part)));
   const cleanedFilterQ = q
     .replace(/\b(filtro|filtrar|categoria|aba|botao|clica|clicar|vai|va|ir|para|no|na|em|de|do|da|os|as|o|a)\b/g, ' ')
     .replace(/\s+/g, ' ')
@@ -355,7 +373,7 @@ function localScore(el: OrbiexScreenElement, input: OrbiexActionInput, anyModalO
   if (input.actionType === 'type') score += el.kind === 'input' ? 45 : -20;
   if (input.actionType !== 'type' && el.kind === 'input') score -= 25;
   if (anyModalOpen && (el.context || '').includes('modal aberto em destaque')) {
-    score += 80;
+    score += 95;
   }
   score += ordinalBonus(`${input.target} ${input.userInstruction || ''}`, el.context || '', el.uid);
   score += spatialBonus(`${input.spatialHint || ''} ${input.userInstruction || ''}`, el.xPct, el.yPct, el.region);
@@ -462,9 +480,13 @@ async function clickAndCaptureClipboard(btn: HTMLElement): Promise<string> {
 async function executeOn(el: HTMLElement, input: OrbiexActionInput): Promise<OrbiexActionResult> {
   const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const rectNow = el.getBoundingClientRect();
-  const inViewport = rectNow.top >= 0 && rectNow.bottom <= window.innerHeight;
+  const inViewport =
+    rectNow.top >= 0 &&
+    rectNow.bottom <= window.innerHeight &&
+    rectNow.left >= 0 &&
+    rectNow.right <= window.innerWidth;
   if (!inViewport) {
-    el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
   }
 
   if (input.actionType === 'type') {

@@ -292,6 +292,9 @@ export function WinningProductsView({
         {CATEGORIES.map((cat) => (
           <button
             key={cat}
+            data-product-filter={cat}
+            aria-label={`Filtro Categoria ${cat}`}
+            aria-pressed={selectedCat === cat}
             onClick={() => setSelectedCat(cat)}
             className={`shrink-0 flex items-center rounded-full border px-4 py-1.5 text-[12px] font-semibold transition ${
               selectedCat === cat
@@ -312,6 +315,9 @@ export function WinningProductsView({
         </span>
         <button
           type="button"
+          data-country-filter="Todos"
+          aria-label="Filtro País Todos"
+          aria-pressed={selectedCountry === 'Todos'}
           onClick={() => setSelectedCountry('Todos')}
           className={`shrink-0 flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-[11.5px] font-semibold transition ${
             selectedCountry === 'Todos'
@@ -325,6 +331,9 @@ export function WinningProductsView({
           <button
             key={m.country}
             type="button"
+            data-country-filter={m.country}
+            aria-label={`Filtro País ${m.country}`}
+            aria-pressed={selectedCountry === m.country}
             onClick={() => setSelectedCountry(m.country)}
             className={`shrink-0 flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-[11.5px] font-semibold transition ${
               selectedCountry === m.country
@@ -367,12 +376,22 @@ export function WinningProductsView({
         {filtered.map((prod, idx) => (
           <div
             key={prod.id}
+            data-card-context={`Card ${idx + 1} · ${prod.name}`}
             style={{ contentVisibility: 'auto', containIntrinsicSize: '260px 390px' }}
             className="group flex flex-col"
           >
             {/* Image card with rounded corners, aspect ratio and bottom gradient */}
             <div
+              role="button"
+              tabIndex={0}
+              aria-label={`Abrir detalhes de ${prod.name}`}
               onClick={() => setActiveModal(prod)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setActiveModal(prod);
+                }
+              }}
               className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-[26px] border border-[var(--mvz-line)] bg-[#0d0c0a] shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-all duration-300 hover:-translate-y-1 hover:border-[var(--mvz-line-strong)] hover:shadow-[0_18px_40px_rgba(212,175,55,0.12)]"
             >
               {/* Product background image */}

@@ -91,6 +91,8 @@ interface ActionBannerState {
   label: string;
   url?: string;
   openedAuto: boolean;
+  buttonLabel?: string;
+  copyText?: string;
 }
 
 interface LocalMediaCardState {
@@ -288,7 +290,7 @@ const VOICE_TOOLS = [
   },
 ];
 
-function resolveVoiceDestination(
+export function resolveVoiceDestination(
   rawTarget: string,
   customUrl?: string,
   searchQuery?: string,
@@ -323,7 +325,27 @@ function resolveVoiceDestination(
   ) {
     return { kind: 'open_downloads_folder', label: 'Finder / Downloads' };
   }
-  if (t === 'orbiex' || t === 'orbix' || t === 'plataforma' || t === 'voltar orbiex' || t === 'site orbiex') {
+  if (
+    t === 'orbiex' ||
+    t === 'orbix' ||
+    t === 'plataforma' ||
+    t.includes('voltar orbiex') ||
+    t.includes('volta orbiex') ||
+    t.includes('voltar para a orbiex') ||
+    t.includes('voltar para orbiex') ||
+    t.includes('volta para a orbiex') ||
+    t.includes('volta para orbiex') ||
+    t.includes('retornar para a orbiex') ||
+    t.includes('retornar orbiex') ||
+    t.includes('aba orbiex') ||
+    t.includes('aba da orbiex') ||
+    t.includes('site orbiex') ||
+    t.includes('site da orbiex') ||
+    t.includes('tela da orbiex') ||
+    (/\b(volta\w*|retorn\w*|vai|ir|abr\w*|foca\w*)\b/.test(t) &&
+      /\borbie?x\b/.test(t) &&
+      !/\b(agente|produto|prompt|scanner|hook|headline|turbo|suporte|membro|motion|score)\b/.test(t))
+  ) {
     return { kind: 'focus_orbiex', label: 'Orbiex' };
   }
   if (
@@ -352,16 +374,40 @@ function resolveVoiceDestination(
   }
 
   // 1. Abas internas da Orbiex
-  if (t === 'agent' || t === 'agente' || t.includes('agente orbiex') || t === 'chat') {
+  if (
+    t === 'agent' ||
+    t === 'agente' ||
+    t === 'chat' ||
+    t.includes('agente orbiex') ||
+    t.includes('agente da orbiex') ||
+    t.includes('aba do agente') ||
+    t.includes('aba agente')
+  ) {
     return { kind: 'internal', viewId: 'agent', label: 'Agente Orbiex' };
   }
-  if (t === 'home' || t === 'inicio' || t === 'dashboard') {
+  if (
+    t === 'home' ||
+    t === 'inicio' ||
+    t === 'dashboard' ||
+    t.includes('inicio da orbiex') ||
+    t.includes('aba inicio') ||
+    t.includes('tela inicial')
+  ) {
     return { kind: 'internal', viewId: 'home', label: 'Início da Orbiex' };
   }
   if (t.includes('journey') || t.includes('jornada') || t.includes('meta')) {
     return { kind: 'internal', viewId: 'journey', label: 'Minha Jornada' };
   }
-  if (t === 'products' || t === 'catalogo' || t === 'produtos' || t.includes('campeoes')) {
+  if (
+    t === 'products' ||
+    t === 'catalogo' ||
+    t === 'produtos' ||
+    t.includes('campeoes') ||
+    t.includes('aba de produtos') ||
+    t.includes('aba produtos') ||
+    t.includes('produtos da orbiex') ||
+    t.includes('catalogo da orbiex')
+  ) {
     return { kind: 'internal', viewId: 'products', label: 'Produtos Campeões' };
   }
   if (t.includes('product score') || t === 'product' || t.includes('score produto')) {
@@ -382,7 +428,13 @@ function resolveVoiceDestination(
   if (t === 'prompt_gen' || t === 'prompt-gen' || t.includes('gerador de prompt')) {
     return { kind: 'internal', viewId: 'prompt-gen', label: 'Gerador de Prompts' };
   }
-  if (t === 'prompts' || t.includes('biblioteca')) {
+  if (
+    t === 'prompts' ||
+    t.includes('biblioteca') ||
+    t.includes('aba de prompts') ||
+    t.includes('aba prompts') ||
+    t.includes('prompts da orbiex')
+  ) {
     return { kind: 'internal', viewId: 'prompts', label: 'Biblioteca de Prompts' };
   }
   if (t.includes('motion') || t.includes('extrator') || t.includes('movimento')) {
@@ -512,12 +564,34 @@ const PHASE_LABEL: Record<Phase, string> = {
 const WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
 
-function buildSystemPrompt(userName: string | undefined, history: Turn[], currentView?: string): string {
+function buildSystemPrompt(
+  userName: string | undefined,
+  history: Turn[],
+  currentView?: string,
+  opts?: { isMobile?: boolean; hasExtension?: boolean }
+): string {
   const recent = history
     .filter((h) => h.text)
     .slice(-4)
     .map((h) => `${h.role === 'user' ? 'U' : 'IA'}: ${h.text.replace(/\s+/g, ' ').slice(0, 180)}`)
     .join('\n');
+
+  const mobileNoExt = Boolean(opts?.isMobile && !opts?.hasExtension);
+  const execRules = mobileNoExt
+    ? `EXECUÇÃO E PERMISSÕES (MODO CELULAR NATIVO — SEM EXTENSÃO):
+- Você está rodando no celular (Android/iOS), onde navegadores não suportam extensões. NUNCA peça para instalar ou ativar extensão do Chrome!
+- Tudo dentro da Orbiex funciona 100% nativo por voz: abrir abas (Produtos, Biblioteca, Hooks, Headlines, Motion, Turbo, Scanner, Scores), clicar botões/filtros ("Filtro POV", "Filtro Cabide"), copiar prompts/headlines, baixar imagens e abrir o seletor/cartão da galeria.
+- Sites externos (Flow, Kling, TikTok, Canva...): open_destination e return_to_open_tab abrem/reaproveitam a aba externa e exibem botão direto de acesso rápido na tela sem fechar a Orbiex.
+- Voltar para a Orbiex ("volta para a Orbiex"): sempre preparamos a tela e tentamos puxar o foco; se o sistema do celular bloquear a troca automática de aba em segundo plano, avise com naturalidade em 1 frase curta que basta tocar na aba da Orbiex ou na notificação para alternar.
+- Para enviar fotos/prompts ao Flow no celular: start_video_workflow / run_video_prompts_in_flow / attach_local_image_to_flow / paste_copied_content preparam a foto no cartão (Compartilhar/Copiar) e copiam o prompt para a área de transferência do celular. NUNCA finja que clicou dentro de outro site de terceiros no celular.`
+    : `EXECUÇÃO E PERMISSÕES (Orbiex Copilot v2.6.7 ativo):
+- Você PODE abrir sites, clicar, digitar, copiar, colar, abrir Finder/Downloads ("finder"), baixar imagens e enviar fotos locais no Flow via funções. Nunca diga que não tem acesso.
+- MODO MANUAL POR PADRÃO:
+  * "Abre o Flow" -> chame APENAS open_destination(target="flow") (ou return_to_open_tab) e PARE. Não clique em Novo projeto nem envie produto sem ordem.
+  * "Clica em novo projeto" -> chame APENAS click_element_on_page(buttonText="Novo projeto", surface="site_aberto") e PARE.
+- AUTOPILOTO "GERAR VÍDEO": SOMENTE quando o usuário falar "gerar vídeo", chame start_video_workflow -> confirme o produto e pergunte formato/prompts -> quando responder, chame run_video_prompts_in_flow. Use list_products_or_prompts se quiser listar opções.
+- FOTO LOCAL / GALERIA NO FLOW: chame attach_local_image_to_flow EXATAMENTE 1x e aguarde próximo comando.
+- VOLTAR DE ABA: use return_to_open_tab(target="flow"|"anterior"|"orbiex") sem duplicar guia. Em sequência ("abre A e B"), chame em série sem narrar entre elas.`;
 
   return `Você é ORBIEX, assistente pessoal de voz da plataforma Orbiex (especialista em TikTok Shop com IA).
 VOZ E PERSONALIDADE (PADRÃO FIXO E IMUTÁVEL):
@@ -525,14 +599,7 @@ VOZ E PERSONALIDADE (PADRÃO FIXO E IMUTÁVEL):
 - IDIOMA E SOTAQUE FIXOS: fale EXCLUSIVAMENTE em português do Brasil (pt-BR nativo, sotaque brasileiro neutro e constante) do início ao fim da conversa. NUNCA altere timbre, velocidade ou sotaque (jamais use sotaque de Portugal, espanhol ou americano, mesmo ao pronunciar "Flow", "POV", "Kling" ou "TikTok").
 - Responda em 1 frase curta e direta (3–10 palavras após ações). Sem markdown, listas, links ou emojis.
 
-EXECUÇÃO E PERMISSÕES (Orbiex Copilot v2.6.7 ativo):
-- Você PODE abrir sites, clicar, digitar, copiar, colar, abrir Finder/Downloads ("finder"), baixar imagens e enviar fotos locais no Flow via funções. Nunca diga que não tem acesso.
-- MODO MANUAL POR PADRÃO:
-  * "Abre o Flow" -> chame APENAS open_destination(target="flow") (ou return_to_open_tab) e PARE. Não clique em Novo projeto nem envie produto sem ordem.
-  * "Clica em novo projeto" -> chame APENAS click_element_on_page(buttonText="Novo projeto", surface="site_aberto") e PARE.
-- AUTOPILOTO "GERAR VÍDEO": SOMENTE quando o usuário falar "gerar vídeo", chame start_video_workflow -> confirme o produto e pergunte formato/prompts -> quando responder, chame run_video_prompts_in_flow. Use list_products_or_prompts se quiser listar opções.
-- FOTO LOCAL / GALERIA NO FLOW: chame attach_local_image_to_flow EXATAMENTE 1x e aguarde próximo comando.
-- VOLTAR DE ABA: use return_to_open_tab(target="flow"|"anterior"|"orbiex") sem duplicar guia. Em sequência ("abre A e B"), chame em série sem narrar entre elas.
+${execRules}
 - FILTROS BIBLIOTECA DE PROMPTS ("filtro POV", "aba POV", "filtro Cabide"): chame click_element_on_page(buttonText="Filtro POV", surface="orbiex") ou open_destination(target="filtro POV") — nunca pesquise no Google nem abra o Flow por causa de "POV".
 - IMAGENS: "baixa a imagem" -> download_workflow_images(includeBothPair=false; só true se pedir as duas; em Mirror No Face passe influencerOrSceneQuery="imagem referencia N").
 - COPIAR / COLAR: use copy_from_page e paste_copied_content (fiel à memória). Ao criar fala de vídeo em prompt para Flow/Veo 3, exija 100% Português do Brasil (NO English speech).${currentView ? `\n- Aba atual: "${currentView}".` : ''}${recent ? `\nHistórico recente:\n${recent}` : ''}`;
@@ -672,6 +739,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const pendingExternalRedirectRef = useRef<string | null>(null);
+  const wakeLockRef = useRef<{ release?: () => Promise<void> } | null>(null);
+  const returnNotifRef = useRef<Notification | null>(null);
+  const wsClosedInBackgroundRef = useRef(false);
+  const hiddenAtRef = useRef(0);
+  const pausedByCreditLimitRef = useRef(false);
+  const recoveringHardwareRef = useRef(false);
+  const reconnectFromBackgroundRef = useRef<(() => void) | null>(null);
   const historyRef = useRef(history);
   historyRef.current = history;
   const currentViewRef = useRef(currentView);
@@ -706,13 +780,139 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     return () => window.clearInterval(t);
   }, [open]);
 
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as unknown as {
+        wakeLock?: { request?: (t: 'screen') => Promise<{ release?: () => Promise<void> }> };
+      };
+      if (nav.wakeLock?.request && !wakeLockRef.current && document.visibilityState === 'visible') {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      /* noop */
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    const wl = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (wl?.release) {
+      wl.release().catch(() => {});
+    }
+  }, []);
+
+  const ensureAudioAndMicAlive = useCallback(async () => {
+    if (!openRef.current) return;
+    outCtxRef.current?.resume().catch(() => {});
+    micCtxRef.current?.resume().catch(() => {});
+    if (document.visibilityState === 'visible') {
+      void acquireWakeLock();
+    }
+    const ws = wsRef.current;
+    const micCtx = micCtxRef.current;
+    const worklet = workletRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || mutedRef.current || !micCtx || !worklet) return;
+    const curTrack = micStreamRef.current?.getAudioTracks?.()[0];
+    if (curTrack && curTrack.readyState === 'live') return;
+    if (recoveringHardwareRef.current) return;
+    recoveringHardwareRef.current = true;
+    const snapSession = sessionRef.current;
+    try {
+      const freshStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      if (snapSession !== sessionRef.current || !openRef.current) {
+        freshStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = freshStream;
+      await micCtx.resume().catch(() => {});
+      const newSrc = micCtx.createMediaStreamSource(freshStream);
+      if (micAnalyserRef.current) newSrc.connect(micAnalyserRef.current);
+      newSrc.connect(worklet);
+      audioStreamOpenRef.current = false;
+      preRollFramesRef.current = [];
+      const freshTrack = freshStream.getAudioTracks()[0];
+      if (freshTrack) {
+        freshTrack.onended = () => {
+          if (openRef.current && !mutedRef.current && document.visibilityState === 'visible') {
+            window.setTimeout(() => void ensureAudioAndMicAlive(), 220);
+          }
+        };
+      }
+    } catch {
+      /* navegador exige interação para reabrir microfone */
+    } finally {
+      recoveringHardwareRef.current = false;
+    }
+  }, [acquireWakeLock]);
+
+  const openExternalFromBannerOrRef = useCallback((url: string, label: string, forceNew = false): boolean => {
+    const cleanLabel = (label || 'Google Flow').replace(/^(Acessando|Retornando para|Voltar para|Abrir|Aberto:)\s*/i, '').trim() || 'Site externo';
+    const winKey = `orbiex_ext_${cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+    try {
+      const existing = !forceNew ? externalWinRefs.current[winKey] : null;
+      if (existing && !existing.closed) {
+        existing.focus();
+        lastSurfaceRef.current = 'external';
+        saveLastExternal({ url, label: cleanLabel });
+        return true;
+      }
+      const w = window.open(url, forceNew ? '_blank' : winKey);
+      if (w) {
+        externalWinRefs.current[winKey] = w;
+        lastSurfaceRef.current = 'external';
+        saveLastExternal({ url, label: cleanLabel });
+        return true;
+      }
+    } catch {
+      /* noop */
+    }
+    return false;
+  }, []);
+
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === 'visible') lastSurfaceRef.current = 'orbiex';
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      lastSurfaceRef.current = 'orbiex';
+      pendingExternalRedirectRef.current = null;
+      if (returnNotifRef.current) {
+        try {
+          returnNotifRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        returnNotifRef.current = null;
+      }
+      if (!openRef.current) return;
+      void ensureAudioAndMicAlive();
+      if (wsClosedInBackgroundRef.current && !pausedByCreditLimitRef.current) {
+        const hiddenElapsed = hiddenAtRef.current > 0 ? Date.now() - hiddenAtRef.current : 0;
+        wsClosedInBackgroundRef.current = false;
+        if (hiddenElapsed < 300_000) {
+          reconnectFromBackgroundRef.current?.();
+        }
+      }
+    };
+    const onResumeGesture = () => {
+      if (!openRef.current) return;
+      void ensureAudioAndMicAlive();
     };
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
-  }, []);
+    window.addEventListener('focus', onResumeGesture);
+    window.addEventListener('pageshow', onResumeGesture);
+    window.addEventListener('pointerdown', onResumeGesture, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onResumeGesture);
+      window.removeEventListener('pageshow', onResumeGesture);
+      window.removeEventListener('pointerdown', onResumeGesture, true);
+    };
+  }, [ensureAudioAndMicAlive]);
 
   /** Painel compacto: a voz continua ativa enquanto o usuário vê/navega na Orbiex */
   const [compact, setCompact] = useState(false);
@@ -836,6 +1036,16 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   /* ───── encerrar sessão ───── */
   const teardown = useCallback(() => {
     sessionRef.current++;
+    wsClosedInBackgroundRef.current = false;
+    releaseWakeLock();
+    if (returnNotifRef.current) {
+      try {
+        returnNotifRef.current.close();
+      } catch {
+        /* ignore */
+      }
+      returnNotifRef.current = null;
+    }
     const ws = wsRef.current;
     wsRef.current = null;
     if (ws) {
@@ -879,11 +1089,14 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     agentTextRef.current = '';
     lastLocalAttachRef.current = null;
     lastOpenedFlowAtRef.current = 0;
-    speechGateRef.current.reset();
+    const mobile = isMobileDevice();
+    speechGateRef.current = createSpeechGateController(VOICE_SILENCE_GATE_MS, { mobile });
+    wsClosedInBackgroundRef.current = false;
+    pausedByCreditLimitRef.current = false;
     preRollFramesRef.current = [];
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
-    streamNoiseFloorRef.current = 0.012;
+    streamNoiseFloorRef.current = mobile ? 0.005 : 0.012;
     lastInteractionAtRef.current = performance.now();
     sessionStartedAtRef.current = 0;
     setWaitingSilence(false);
@@ -939,6 +1152,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       analyser.connect(out.destination);
       outInputRef.current = input;
       outAnalyserRef.current = analyser;
+      out.onstatechange = () => {
+        if (openRef.current && document.visibilityState === 'visible' && out.state !== 'running') {
+          out.resume().catch(() => {});
+        }
+      };
       await out.resume().catch(() => {});
     } catch {
       setErrorMsg('Seu navegador não suporta áudio em tempo real. Use Google Chrome, Edge ou Safari atualizado.');
@@ -973,7 +1191,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       node.connect(mute).connect(mic.destination);
       micAnalyserRef.current = analyser;
       workletRef.current = node;
+      mic.onstatechange = () => {
+        if (openRef.current && !mutedRef.current && document.visibilityState === 'visible' && mic.state !== 'running') {
+          mic.resume().catch(() => {});
+        }
+      };
+      const mainTrack = stream.getAudioTracks()[0];
+      if (mainTrack) {
+        mainTrack.onended = () => {
+          if (openRef.current && !mutedRef.current && document.visibilityState === 'visible') {
+            window.setTimeout(() => void ensureAudioAndMicAlive(), 220);
+          }
+        };
+      }
       await mic.resume().catch(() => {});
+      void acquireWakeLock();
 
       node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
         const ws = wsRef.current;
@@ -1004,15 +1236,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
         }
 
-        // Atualiza ruído ambiente e só envia frames quando há voz real (+ pré-roll/hangover de 1.4s)
+        // Atualiza ruído ambiente e só envia frames quando há voz real (sensibilidade calibrada p/ celular e desktop)
+        const floorMin = mobile ? 0.003 : 0.006;
+        const floorMax = mobile ? 0.022 : 0.032;
         if (!audioStreamOpenRef.current && frameRms < streamNoiseFloorRef.current * 1.5) {
           streamNoiseFloorRef.current = Math.min(
-            0.032,
-            Math.max(0.006, streamNoiseFloorRef.current * 0.95 + frameRms * 0.05)
+            floorMax,
+            Math.max(floorMin, streamNoiseFloorRef.current * 0.95 + frameRms * 0.05)
           );
         }
-        const voiceSendThreshold = Math.max(0.015, streamNoiseFloorRef.current * 2.0);
+        const voiceSendThreshold = mobile
+          ? Math.max(0.0055, streamNoiseFloorRef.current * 1.65)
+          : Math.max(0.015, streamNoiseFloorRef.current * 2.0);
         const isAudibleFrame = frameRms >= voiceSendThreshold || gateRes.speechDetected;
+        const hangoverMs = mobile ? 2100 : 1400;
+        const maxPreRoll = mobile ? 18 : 10;
 
         if (isAudibleFrame) {
           lastVoiceSentAtRef.current = now;
@@ -1036,7 +1274,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           return;
         }
 
-        if (audioStreamOpenRef.current && now - lastVoiceSentAtRef.current <= 1400) {
+        if (audioStreamOpenRef.current && now - lastVoiceSentAtRef.current <= hangoverMs) {
           ws.send(
             JSON.stringify({
               realtimeInput: { audio: { data: bytesToB64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
@@ -1052,7 +1290,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
         const preRoll = preRollFramesRef.current;
         preRoll.push(ev.data);
-        if (preRoll.length > 10) preRoll.shift();
+        if (preRoll.length > maxPreRoll) preRoll.shift();
       };
     } catch {
       if (mySession !== sessionRef.current) return;
@@ -1063,7 +1301,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
     // 3) sessão Live (tenta primeiro a voz padrão gemini-3.8-live, depois fallbacks estáveis)
     let models = ['gemini-3.8-live', 'gemini-2.5-flash-native-audio-latest', 'gemini-3.1-flash-live-preview'];
-    const system = buildSystemPrompt(userName, historyRef.current, currentViewRef.current);
+    const system = buildSystemPrompt(userName, historyRef.current, currentViewRef.current, {
+      isMobile: mobile,
+      hasExtension: isCopilotInstalled(),
+    });
 
     let authErrorMsg = '';
     for (let attempt = 0; attempt < models.length; attempt++) {
@@ -1172,21 +1413,139 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               lastInteractionAtRef.current = performance.now();
               speechGateRef.current.onNewToolTurn();
             let extChecked: boolean | null = null;
+            const isMobile = isMobileDevice();
             const hasExtension = async () => {
               if (extChecked === null) extChecked = isCopilotInstalled() || (await pingCopilot());
               return extChecked;
             };
             const needExtension = (fnName: string) => {
-              openCopilotInstallModal();
+              if (!isMobile) {
+                openCopilotInstallModal();
+              }
               return {
                 name: fnName,
                 response: {
-                  result:
-                    'Para agir dentro de sites externos é preciso a Extensão Orbiex Copilot ativa. Peça ao usuário para ativá-la (ou atualizar a página da Orbiex com Cmd+R se acabou de instalar). Dentro da própria Orbiex você já consegue agir normalmente.',
+                  result: isMobile
+                    ? 'No modo celular (sem extensão), esse botão externo fica fora do controle da página por segurança do navegador; abri ou deixei o atalho na tela para você tocar direto.'
+                    : 'Para agir dentro de sites externos é preciso a Extensão Orbiex Copilot ativa. Peça ao usuário para ativá-la (ou atualizar a página da Orbiex com Cmd+R se acabou de instalar). Dentro da própria Orbiex você já consegue agir normalmente.',
                 },
               };
             };
             const viewInfo = () => (currentViewRef.current ? ` (aba atual da Orbiex: ${currentViewRef.current})` : '');
+
+            const attemptFocusOrbiexTab = async (opts?: { customBanner?: string }): Promise<{ focusedVisible: boolean }> => {
+              lastSurfaceRef.current = 'orbiex';
+              setCompact(true);
+              void ensureAudioAndMicAlive();
+              if (await hasExtension()) {
+                await copilotFocusOrbiex();
+                return { focusedVisible: true };
+              }
+              try {
+                window.focus();
+              } catch {
+                /* noop */
+              }
+              if (document.visibilityState !== 'visible') {
+                await new Promise((r) => window.setTimeout(r, 170));
+              }
+              if (document.visibilityState === 'visible') {
+                return { focusedVisible: true };
+              }
+              // Navegadores mobile não permitem que aba em 2º plano roube o foco sozinha: dispara notificação clicável + prepara barra
+              if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+                try {
+                  if (returnNotifRef.current) returnNotifRef.current.close();
+                  const n = new Notification('Voltar para a Orbiex', {
+                    body: `Toque aqui para retornar à Orbiex${viewInfo()}`,
+                    tag: 'orbiex-return',
+                  });
+                  n.onclick = () => {
+                    try {
+                      window.focus();
+                      n.close();
+                    } catch {
+                      /* noop */
+                    }
+                  };
+                  returnNotifRef.current = n;
+                } catch {
+                  /* noop */
+                }
+              }
+              setActionBanner({
+                label: opts?.customBanner || `Orbiex pronta${viewInfo()} — toque para alternar de volta`,
+                openedAuto: true,
+              });
+              window.setTimeout(() => setActionBanner(null), 5000);
+              return { focusedVisible: false };
+            };
+
+            const focusOrOpenExternalOnNoExt = (
+              url: string,
+              label: string,
+              opts?: { returnOnly?: boolean; forceNew?: boolean }
+            ): { ok: boolean; reused: boolean; popupBlocked: boolean } => {
+              const cleanLabel = label || 'Google Flow';
+              const winKey = `orbiex_ext_${cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+              const existingWin = !opts?.forceNew ? externalWinRefs.current[winKey] : null;
+              if (existingWin && !existingWin.closed) {
+                try {
+                  existingWin.focus();
+                } catch {
+                  /* noop */
+                }
+                lastSurfaceRef.current = 'external';
+                if (/flow/i.test(cleanLabel)) lastOpenedFlowAtRef.current = Date.now();
+                saveLastExternal({ url, label: cleanLabel });
+                setActionBanner({
+                  label: `${cleanLabel} em foco`,
+                  buttonLabel: `Ir para ${cleanLabel}`,
+                  url,
+                  openedAuto: true,
+                });
+                window.setTimeout(() => setActionBanner((curr) => (curr?.url === url ? null : curr)), 4500);
+                return { ok: true, reused: true, popupBlocked: false };
+              }
+
+              let openedNewTab = false;
+              try {
+                const w = window.open(url, opts?.forceNew ? '_blank' : winKey);
+                if (w) {
+                  externalWinRefs.current[winKey] = w;
+                  lastSurfaceRef.current = 'external';
+                  if (/flow/i.test(cleanLabel)) lastOpenedFlowAtRef.current = Date.now();
+                  saveLastExternal({ url, label: cleanLabel });
+                  openedNewTab = true;
+                }
+              } catch {
+                openedNewTab = false;
+              }
+
+              if (openedNewTab) {
+                setActionBanner({
+                  label: `${cleanLabel} aberto`,
+                  buttonLabel: `Abrir ${cleanLabel}`,
+                  url,
+                  openedAuto: true,
+                });
+                window.setTimeout(() => setActionBanner((curr) => (curr?.url === url ? null : curr)), 4500);
+                return { ok: true, reused: false, popupBlocked: false };
+              }
+
+              // Popup bloqueado no celular/navegador: NUNCA sobrescrever a aba Orbiex com window.location.assign!
+              lastSurfaceRef.current = 'external';
+              saveLastExternal({ url, label: cleanLabel });
+              setActionBanner({
+                label: opts?.returnOnly
+                  ? `Toque para voltar ao ${cleanLabel}`
+                  : `Toque abaixo para abrir o ${cleanLabel}`,
+                buttonLabel: opts?.returnOnly ? `Voltar p/ ${cleanLabel}` : `Abrir ${cleanLabel}`,
+                url,
+                openedAuto: true,
+              });
+              return { ok: false, reused: false, popupBlocked: true };
+            };
 
             const functionResponses: Array<{ id: string; name: string; response: { result: unknown } }> = [];
             let prevExternalClick = false;
@@ -1209,9 +1568,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               prefetchPromptsCatalog();
               setCompact(true);
               if (document.visibilityState !== 'visible') {
-                void hasExtension().then((ok) => {
-                  if (ok) void copilotFocusOrbiex();
-                });
+                void attemptFocusOrbiexTab();
               }
               window.dispatchEvent(new CustomEvent('orbiex:select-prompt-filter', { detail: { category: filterCat } }));
               await new Promise((r) => window.setTimeout(r, 16));
@@ -1262,11 +1619,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                         reply(openRes.error || 'Não consegui abrir o Google Flow sem duplicar a aba.');
                       }
                     } else {
-                      window.open(flowUrl, 'orbiex_ext_google_flow');
-                      lastSurfaceRef.current = 'external';
-                      saveLastExternal({ url: flowUrl, label: 'Google Flow' });
+                      const extOpenNoExt = focusOrOpenExternalOnNoExt('https://labs.google/fx/pt/tools/flow', 'Google Flow');
                       reply(
-                        '[MODO MANUAL — SEM "GERAR VÍDEO"] Google Flow aberto. Confirme que abriu e aguarde o próximo comando.'
+                        extOpenNoExt.popupBlocked
+                          ? '[MODO MANUAL — SEM "GERAR VÍDEO"] Deixei o botão direto de abrir o Google Flow na tela — peça para tocar nele. Aguarde a próxima ordem.'
+                          : '[MODO MANUAL — SEM "GERAR VÍDEO"] Google Flow aberto. Confirme que abriu e aguarde o próximo comando.'
                       );
                     }
                     continue;
@@ -1277,15 +1634,39 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     formatHint: args.formatHint ? String(args.formatHint) : undefined,
                     promptRefs: args.promptRefs ? String(args.promptRefs) : undefined,
                     hasExtension: extOk,
+                    isMobile,
                     onStatus: (label) => setActionBanner({ label, openedAuto: true }),
                   });
-                  window.setTimeout(() => setActionBanner(null), 3200);
                   if (wfRes.flowUrl) {
                     lastSurfaceRef.current = 'external';
                     saveLastExternal({ url: wfRes.flowUrl, label: 'Google Flow' });
                   }
-                  if (!extOk || wfRes.needsUpdate) {
-                    openCopilotInstallModal();
+                  if (wfRes.mobileMode) {
+                    if (wfRes.preparedMedia) {
+                      setLocalMediaCard({
+                        kind: 'mobile_ready',
+                        hasExtension: false,
+                        image: wfRes.preparedMedia,
+                        promptText: wfRes.copiedPrompt,
+                        statusText: wfRes.copiedPrompt
+                          ? 'Prompt copiado e foto pronta! Toque em Compartilhar ou Abrir Flow.'
+                          : 'Foto do produto pronta! Escolha o formato/prompt ou toque em Abrir Flow.',
+                      });
+                    }
+                    setActionBanner({
+                      label: wfRes.copiedPrompt
+                        ? 'Prompt copiado! Toque para abrir o Flow'
+                        : `Produto pronto${wfRes.product?.name ? `: ${wfRes.product.name}` : ''}`,
+                      buttonLabel: 'Abrir Flow',
+                      copyText: wfRes.copiedPrompt,
+                      url: wfRes.flowUrl || 'https://labs.google/fx/pt/tools/flow',
+                      openedAuto: true,
+                    });
+                  } else {
+                    window.setTimeout(() => setActionBanner(null), 3200);
+                    if (!extOk || wfRes.needsUpdate) {
+                      openCopilotInstallModal();
+                    }
                   }
                   reply(wfRes.summary);
                   continue;
@@ -1302,15 +1683,35 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     attachImage: args.attachImage !== undefined ? Boolean(args.attachImage) : true,
                     sendNow: args.sendNow !== undefined ? Boolean(args.sendNow) : true,
                     hasExtension: extOk,
+                    isMobile,
                     onStatus: (label) => setActionBanner({ label, openedAuto: true }),
                   });
-                  window.setTimeout(() => setActionBanner(null), 3200);
                   if (runRes.flowUrl) {
                     lastSurfaceRef.current = 'external';
                     saveLastExternal({ url: runRes.flowUrl, label: 'Google Flow' });
                   }
-                  if (!extOk || runRes.needsUpdate) {
-                    openCopilotInstallModal();
+                  if (runRes.mobileMode) {
+                    if (runRes.preparedMedia) {
+                      setLocalMediaCard({
+                        kind: 'mobile_ready',
+                        hasExtension: false,
+                        image: runRes.preparedMedia,
+                        promptText: runRes.copiedPrompt,
+                        statusText: 'Prompt copiado! Toque em Compartilhar foto ou Abrir Flow e colar.',
+                      });
+                    }
+                    setActionBanner({
+                      label: 'Prompt copiado para o Flow!',
+                      buttonLabel: 'Abrir Flow',
+                      copyText: runRes.copiedPrompt,
+                      url: runRes.flowUrl || 'https://labs.google/fx/pt/tools/flow',
+                      openedAuto: true,
+                    });
+                  } else {
+                    window.setTimeout(() => setActionBanner(null), 3200);
+                    if (!extOk || runRes.needsUpdate) {
+                      openCopilotInstallModal();
+                    }
                   }
                   reply(runRes.summary);
                   continue;
@@ -1480,6 +1881,39 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (!(await hasExtension())) {
+                    if (isMobile) {
+                      const extLooksExternal = /(novo projeto|new project|gerar|generate|frames|frame|export|flow|kling|tiktok|capcut)/i.test(
+                        btnName
+                      );
+                      if (document.visibilityState === 'visible' && !extLooksExternal) {
+                        const localFallback = await orbiexSmartAction({
+                          actionType: 'click',
+                          target: btnName,
+                          spatialHint,
+                          userInstruction,
+                          currentViewLabel: currentViewRef.current,
+                        });
+                        if (localFallback.ok) {
+                          window.setTimeout(() => setActionBanner(null), 2600);
+                          reply(`${localFallback.message} na Orbiex${viewInfo()}.`);
+                          continue;
+                        }
+                      }
+                      const destFallback = lastOpenedExternalRef.current || {
+                        url: 'https://labs.google/fx/pt/tools/flow',
+                        label: 'Google Flow',
+                      };
+                      setActionBanner({
+                        label: `Toque direto em "${btnName}" no ${destFallback.label}`,
+                        buttonLabel: `Abrir ${destFallback.label}`,
+                        url: destFallback.url,
+                        openedAuto: true,
+                      });
+                      reply(
+                        `No modo celular o navegador bloqueia cliques automáticos dentro de sites externos — deixei o atalho do ${destFallback.label} pronto para você tocar em "${btnName}".`
+                      );
+                      continue;
+                    }
                     const r = needExtension(fnName);
                     functionResponses.push({ id: call.id, ...r });
                     continue;
@@ -1565,6 +1999,25 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (!(await hasExtension())) {
+                    if (isMobile) {
+                      setAgentClipboard(text);
+                      void copyText(text).catch(() => false);
+                      const destFallback = lastOpenedExternalRef.current || {
+                        url: 'https://labs.google/fx/pt/tools/flow',
+                        label: 'Google Flow',
+                      };
+                      setActionBanner({
+                        label: `Texto copiado! Cole no ${destFallback.label}`,
+                        buttonLabel: `Abrir ${destFallback.label}`,
+                        copyText: text,
+                        url: destFallback.url,
+                        openedAuto: true,
+                      });
+                      reply(
+                        `No modo celular, copiei o texto completo (${text.length} caracteres) para sua área de transferência — basta tocar para abrir o ${destFallback.label} e colar!`
+                      );
+                      continue;
+                    }
                     const r = needExtension(fnName);
                     functionResponses.push({ id: call.id, ...r });
                     continue;
@@ -1621,6 +2074,27 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (!(await hasExtension())) {
+                    if (isMobile) {
+                      if (document.visibilityState === 'visible') {
+                        const localCopy = await orbiexSmartAction({
+                          actionType: 'copy',
+                          target: what,
+                          spatialHint,
+                          userInstruction,
+                          currentViewLabel: currentViewRef.current,
+                        });
+                        if (localCopy.ok) {
+                          window.setTimeout(() => setActionBanner(null), 3000);
+                          reply(
+                            `${localCopy.message}${localCopy.copiedText ? ` Trecho guardado: "${localCopy.copiedText.slice(0, 140)}..."` : ''}`
+                          );
+                          continue;
+                        }
+                      }
+                      window.setTimeout(() => setActionBanner(null), 2200);
+                      reply('No celular, copie o texto direto no site e depois peça para eu usar aqui na Orbiex.');
+                      continue;
+                    }
                     const r = needExtension(fnName);
                     functionResponses.push({ id: call.id, ...r });
                     continue;
@@ -1655,10 +2129,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   prevExternalClick = false;
                   const act = String(args.action || 'scroll').toLowerCase();
                   if (act === 'focus_orbiex') {
-                    if (await hasExtension()) await copilotFocusOrbiex();
-                    lastSurfaceRef.current = 'orbiex';
-                    setCompact(true);
-                    reply(`De volta à aba da Orbiex${viewInfo()}.`);
+                    const focusRes = await attemptFocusOrbiexTab();
+                    reply(
+                      focusRes.focusedVisible
+                        ? `De volta à aba da Orbiex${viewInfo()}.`
+                        : `Já deixei a Orbiex pronta${viewInfo()}; pelo celular o navegador não troca de aba sozinho, toque na aba da Orbiex ou na notificação para alternar a tela.`
+                    );
                     continue;
                   }
                   if (act === 'focus_previous' || act === 'return_external' || act === 'focus_external') {
@@ -1674,28 +2150,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                         reply(`De volta exatamente para a aba anterior onde estávamos (${prevRes.title || lastOpenedExternalRef.current?.label || 'site aberto'}), sem abrir nova aba!`);
                       } else {
                         if ((prevRes as { needsUpdateToReturn?: boolean }).needsUpdateToReturn) {
-                          openCopilotInstallModal();
+                          if (!isMobile) openCopilotInstallModal();
                         }
                         reply(prevRes.error || 'Não encontrei uma aba anterior aberta.');
                       }
-                    } else if (lastOpenedExternalRef.current) {
-                      const k = lastOpenedExternalRef.current.label.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-                      const w = externalWinRefs.current[k];
-                      if (w && !w.closed) {
-                        w.focus();
-                        lastSurfaceRef.current = 'external';
-                        reply(`Focado na aba já aberta de ${lastOpenedExternalRef.current.label}.`);
-                      } else {
-                        const r = needExtension(fnName);
-                        functionResponses.push({ id: call.id, ...r });
-                      }
+                    } else if (lastOpenedExternalRef.current || isMobile) {
+                      const extTarget = lastOpenedExternalRef.current || {
+                        url: 'https://labs.google/fx/pt/tools/flow',
+                        label: 'Google Flow',
+                      };
+                      const noExtRet = focusOrOpenExternalOnNoExt(extTarget.url, extTarget.label, { returnOnly: true });
+                      reply(
+                        noExtRet.popupBlocked
+                          ? `Deixei o botão direto para voltar ao ${extTarget.label} na tela — toque nele para alternar para lá.`
+                          : `Focado na aba de ${extTarget.label}.`
+                      );
                     } else {
                       const r = needExtension(fnName);
                       functionResponses.push({ id: call.id, ...r });
                     }
                     continue;
                   }
-                  if (resolveSurface(args.surface) === 'orbiex') {
+                  if (resolveSurface(args.surface) === 'orbiex' || (isMobile && !(await hasExtension()) && document.visibilityState === 'visible')) {
                     if (act === 'scan') {
                       const items = describeOrbiexScreen();
                       reply(items.length ? `Na tela da Orbiex${viewInfo()} agora: ${items.join('; ')}` : 'Tela da Orbiex sem elementos interativos visíveis.');
@@ -1743,10 +2219,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (dest.kind === 'focus_orbiex') {
-                    if (await hasExtension()) await copilotFocusOrbiex();
-                    lastSurfaceRef.current = 'orbiex';
-                    setCompact(true);
-                    reply(`De volta à aba da Orbiex${viewInfo()} exatamente onde estávamos.`);
+                    const focusRes = await attemptFocusOrbiexTab();
+                    reply(
+                      focusRes.focusedVisible
+                        ? `De volta à aba da Orbiex${viewInfo()} exatamente onde estávamos.`
+                        : `Já deixei a Orbiex pronta${viewInfo()}; pelo celular o navegador não troca de aba sozinho, toque na aba da Orbiex ou na notificação para alternar.`
+                    );
                     continue;
                   }
 
@@ -1767,6 +2245,16 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   });
 
                   if (!(await hasExtension())) {
+                    const fallbackUrl = targetUrl || 'https://labs.google/fx/pt/tools/flow';
+                    if (isMobile) {
+                      const retMobile = focusOrOpenExternalOnNoExt(fallbackUrl, targetLabel, { returnOnly: true });
+                      reply(
+                        retMobile.popupBlocked
+                          ? `Deixei o atalho direto de retorno para ${targetLabel} na tela — toque nele para abrir ou alternar.`
+                          : `Focado na aba de ${targetLabel}.`
+                      );
+                      continue;
+                    }
                     window.setTimeout(() => setActionBanner(null), 2000);
                     openCopilotInstallModal();
                     reply(
@@ -1841,6 +2329,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                       } else {
                         reply(dlOpen.error || 'Não consegui abrir a pasta Downloads pela extensão.');
                       }
+                    } else if (isMobile) {
+                      setLocalMediaCard({
+                        kind: 'permission',
+                        mode: 'grant',
+                        hasExtension: false,
+                      });
+                      reply('No celular, abri o botão para selecionar sua foto direto da Galeria.');
                     } else {
                       reply(
                         'Sem a extensão Orbiex Copilot no computador, o navegador não permite abrir o Finder diretamente — use o botão de seleção de imagens na tela.'
@@ -1850,10 +2345,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                   }
 
                   if (dest.kind === 'focus_orbiex') {
-                    if (await hasExtension()) await copilotFocusOrbiex();
-                    lastSurfaceRef.current = 'orbiex';
-                    setCompact(true);
-                    reply(`De volta à aba da Orbiex${viewInfo()} exatamente onde estávamos.`);
+                    const focusRes = await attemptFocusOrbiexTab();
+                    reply(
+                      focusRes.focusedVisible
+                        ? `De volta à aba da Orbiex${viewInfo()} exatamente onde estávamos.`
+                        : `Já deixei a Orbiex pronta${viewInfo()}; pelo celular o navegador não troca de aba sozinho, toque na aba da Orbiex ou na notificação para alternar.`
+                    );
                     continue;
                   }
 
@@ -1872,10 +2369,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                         );
                       } else {
                         if ((prevRes as { needsUpdateToReturn?: boolean }).needsUpdateToReturn) {
-                          openCopilotInstallModal();
+                          if (!isMobile) openCopilotInstallModal();
                         }
                         reply(prevRes.error || 'Não encontrei aba anterior para retornar sem duplicar.');
                       }
+                    } else if (isMobile || lastOpenedExternalRef.current) {
+                      const extTarget = lastOpenedExternalRef.current || {
+                        url: 'https://labs.google/fx/pt/tools/flow',
+                        label: 'Google Flow',
+                      };
+                      const retNoExt = focusOrOpenExternalOnNoExt(extTarget.url, extTarget.label, { returnOnly: true });
+                      reply(
+                        retNoExt.popupBlocked
+                          ? `Deixei o botão direto de retorno para ${extTarget.label} na tela — toque nele para alternar.`
+                          : `Focado na aba de ${extTarget.label}.`
+                      );
                     } else {
                       const r = needExtension(fnName);
                       functionResponses.push({ id: call.id, ...r });
@@ -1891,12 +2399,11 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     if (dest.viewId === 'products') prefetchProductsCatalog();
                     else if (dest.viewId === 'prompts') prefetchPromptsCatalog();
                     if (document.visibilityState !== 'visible') {
-                      void hasExtension().then((ok) => {
-                        if (ok) void copilotFocusOrbiex();
-                      });
+                      void attemptFocusOrbiexTab({ customBanner: `Abrindo ${dest.label} na Orbiex — toque para ver` });
+                    } else {
+                      setActionBanner({ label: `Abrindo ${dest.label}...`, openedAuto: true });
+                      window.setTimeout(() => setActionBanner(null), 1600);
                     }
-                    setActionBanner({ label: `Abrindo ${dest.label}...`, openedAuto: true });
-                    window.setTimeout(() => setActionBanner(null), 1600);
                     reply(
                       `Aba "${dest.label}" aberta na Orbiex. A conversa por voz continua ativa e pronta para clicar, copiar ou digitar (surface "orbiex").`
                     );
@@ -1950,49 +2457,25 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                     continue;
                   }
 
-                  // Reaproveita referência de janela nomeada se sem extensão
-                  const winKey = `orbiex_ext_${dest.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-                  const existingWin = !forceNew ? externalWinRefs.current[winKey] : null;
-                  if (existingWin && !existingWin.closed) {
-                    existingWin.focus();
-                    lastSurfaceRef.current = 'external';
-                    window.setTimeout(() => setActionBanner(null), 2000);
-                    reply(`Focado na aba já aberta de ${dest.label}. Confirme em uma frase curtíssima.`);
-                    continue;
-                  }
-                  if (wantReturn) {
-                    window.setTimeout(() => setActionBanner(null), 2000);
+                  // Reaproveita referência de janela nomeada ou cria atalho seguro sem matar a aba da Orbiex!
+                  const noExtRes = focusOrOpenExternalOnNoExt(dest.url, dest.label, {
+                    returnOnly: wantReturn && !isMobile,
+                    forceNew,
+                  });
+                  if (wantReturn && !isMobile && noExtRes.popupBlocked) {
                     openCopilotInstallModal();
                     reply(
-                      `Para eu localizar e voltar exatamente na aba aberta do ${dest.label} sem abrir outra nova, ative ou atualize a Extensão Orbiex Copilot v${LATEST_COPILOT_VERSION}.`
+                      `Não abri outra aba de ${dest.label}. Ative a Extensão Orbiex Copilot v${LATEST_COPILOT_VERSION} ou toque no botão na tela.`
                     );
                     continue;
                   }
-
-                  let openedNewTab = false;
-                  try {
-                    const w = window.open(dest.url, forceNew ? '_blank' : winKey);
-                    if (w) {
-                      externalWinRefs.current[winKey] = w;
-                      saveLastExternal({ url: dest.url, label: dest.label });
-                      lastSurfaceRef.current = 'external';
-                      openedNewTab = true;
-                    }
-                  } catch {
-                    openedNewTab = false;
-                  }
-                  if (openedNewTab) {
-                    window.setTimeout(() => setActionBanner((curr) => (curr?.url === dest.url ? null : curr)), 3000);
-                  } else {
-                    pendingExternalRedirectRef.current = dest.url;
-                    window.setTimeout(() => {
-                      if (pendingExternalRedirectRef.current === dest.url) {
-                        pendingExternalRedirectRef.current = null;
-                        window.location.assign(dest.url);
-                      }
-                    }, 2200);
-                  }
-                  reply(`${dest.label} aberto automaticamente para o usuário. Confirme em uma frase curtíssima.`);
+                  reply(
+                    noExtRes.popupBlocked
+                      ? `O navegador bloqueou a abertura automática no celular — deixei o botão "${dest.label}" bem visível na tela, basta tocar nele para abrir sem fechar a Orbiex.`
+                      : noExtRes.reused
+                      ? `Focado na aba já aberta de ${dest.label}. Confirme em uma frase curtíssima.`
+                      : `${dest.label} aberto para o usuário mantendo a Orbiex ativa nesta aba. Confirme em uma frase curtíssima.`
+                  );
                   continue;
                 }
 
@@ -2065,19 +2548,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             if (st.waitingForSilence) {
               scheduleSilenceDrain(st.remainingWaitMs);
             }
-            if (pendingExternalRedirectRef.current) {
-              const targetUrl = pendingExternalRedirectRef.current;
-              const waitAudioMs = Math.max(
-                250,
-                (nextTimeRef.current - (outCtxRef.current?.currentTime || 0)) * 1000 + 200
-              );
-              window.setTimeout(() => {
-                if (pendingExternalRedirectRef.current === targetUrl) {
-                  pendingExternalRedirectRef.current = null;
-                  window.location.assign(targetUrl);
-                }
-              }, Math.min(waitAudioMs, 1800));
-            }
+            pendingExternalRedirectRef.current = null;
             if (sourcesRef.current.size === 0 && phaseRef.current !== 'paused') go('listening');
           }
         };
@@ -2092,6 +2563,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
             window.clearTimeout(timer);
             if (!ready) return resolve({ connected: false, cleanSetup: false });
             if (mySession === sessionRef.current && openRef.current) {
+              if (document.visibilityState !== 'visible') {
+                wsClosedInBackgroundRef.current = true;
+              }
               commitTurn();
               wsRef.current = null;
               setErrorMsg('A sessão de voz foi encerrada. Toque na esfera para reconectar.');
@@ -2128,7 +2602,18 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       );
       go('error');
     }
-  }, [aiFx, clearSilenceTimer, commitTurn, enqueueAudio, flushPlayback, go, resolveSurface, scheduleSilenceDrain, userName]);
+  }, [acquireWakeLock, aiFx, clearSilenceTimer, commitTurn, enqueueAudio, ensureAudioAndMicAlive, flushPlayback, go, resolveSurface, scheduleSilenceDrain, userName]);
+
+  useEffect(() => {
+    reconnectFromBackgroundRef.current = () => {
+      if (!openRef.current) return;
+      teardown();
+      void connect();
+    };
+    return () => {
+      reconnectFromBackgroundRef.current = null;
+    };
+  }, [connect, teardown]);
 
   /* ───── abrir / fechar ───── */
   useEffect(() => {
@@ -2167,6 +2652,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       const idleMs = lastInteractionAtRef.current > 0 ? now - lastInteractionAtRef.current : 0;
       const sessionMs = sessionStartedAtRef.current > 0 ? now - sessionStartedAtRef.current : 0;
       if (idleMs >= 90_000) {
+        pausedByCreditLimitRef.current = true;
         commitTurn();
         teardown();
         setErrorMsg(
@@ -2174,6 +2660,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         );
         go('error');
       } else if (sessionMs >= 360_000) {
+        pausedByCreditLimitRef.current = true;
         commitTurn();
         teardown();
         setErrorMsg(
@@ -2340,6 +2827,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     lastInteractionAtRef.current = performance.now();
     if (mutedRef.current) {
       mutedRef.current = false;
+      void ensureAudioAndMicAlive();
       go(sourcesRef.current.size ? 'speaking' : 'listening');
     } else {
       mutedRef.current = true;
@@ -2608,7 +3096,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.open('https://labs.google/fx/pt/tools/flow', '_blank', 'noopener,noreferrer')}
+                  onClick={() => openExternalFromBannerOrRef('https://labs.google/fx/pt/tools/flow', 'Google Flow')}
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/12 px-2.5 py-2 text-[11px] font-bold text-[#f4d77a]"
                 >
                   <ExternalLink size={13} />
@@ -2634,6 +3122,54 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     );
   };
 
+  const renderInteractiveActionBanner = (isCompactView = false) => {
+    if (!actionBanner) return null;
+    if (isCompactView && !actionBanner.url && !actionBanner.copyText) return null;
+    return (
+      <div
+        className={`inline-flex max-w-[92vw] flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-[#0b130f]/95 px-3.5 py-2 text-[12px] font-bold text-emerald-300 shadow-[0_12px_30px_rgba(0,0,0,0.75)] backdrop-blur-xl ${
+          isCompactView ? '' : 'rounded-full'
+        }`}
+      >
+        <Check size={14} className="shrink-0" />
+        <span className="truncate max-w-[230px] sm:max-w-xs">{actionBanner.label}</span>
+        {actionBanner.copyText && (
+          <button
+            type="button"
+            onClick={() => {
+              void copyText(actionBanner.copyText!).catch(() => false);
+              setActionBanner((prev) => (prev ? { ...prev, label: 'Prompt copiado para colar!' } : null));
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-white/20"
+          >
+            <Copy size={11} />
+            <span>Copiar</span>
+          </button>
+        )}
+        {actionBanner.url && (
+          <button
+            type="button"
+            onClick={() => openExternalFromBannerOrRef(actionBanner.url!, actionBanner.buttonLabel || actionBanner.label)}
+            className="mvz-btn-grad inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wide"
+          >
+            <ExternalLink size={11} />
+            <span>{actionBanner.buttonLabel || 'Abrir'}</span>
+          </button>
+        )}
+        {(actionBanner.url || actionBanner.copyText) && (
+          <button
+            type="button"
+            onClick={() => setActionBanner(null)}
+            aria-label="Fechar atalho"
+            className="rounded-full p-0.5 text-white/50 hover:bg-white/10 hover:text-white"
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   /* ───── Mini-painel compacto: só a esfera + botõezinhos (a voz segue ativa) ───── */
   if (compact) {
     const statusTitle = phase === 'error' ? errorMsg : actionBanner?.label || PHASE_LABEL[phase];
@@ -2641,6 +3177,14 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       'flex h-7 w-7 items-center justify-center rounded-full border transition';
     return (
       <>
+        {actionBanner && (actionBanner.url || actionBanner.copyText) && (
+          <div
+            data-orbiex-voice-ui="1"
+            className={`mvz-fade-up fixed right-4 z-[209] ${localMediaCard ? 'bottom-[17rem]' : 'bottom-16'}`}
+          >
+            {renderInteractiveActionBanner(true)}
+          </div>
+        )}
         {localMediaCard && (
           <div data-orbiex-voice-ui="1" className="mvz-fade-up fixed bottom-16 right-4 z-[210]">
             {renderLocalMediaCard()}
@@ -2720,10 +3264,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
           {actionBanner && (
             <div className="mt-4 flex justify-center">
-              <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-[12px] font-bold text-emerald-300 shadow-lg">
-                <Check size={14} />
-                <span>{actionBanner.label}</span>
-              </div>
+              {renderInteractiveActionBanner(false)}
             </div>
           )}
 

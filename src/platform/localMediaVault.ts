@@ -46,7 +46,10 @@ export function isDirectoryPickerSupported(): boolean {
 
 export function isMobileDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  const plat = navigator.platform || ua;
+  return navigator.maxTouchPoints > 1 && /Macintosh|MacIntel/i.test(plat) && !/Chrome\//i.test(ua);
 }
 
 function normalizeText(s: string): string {

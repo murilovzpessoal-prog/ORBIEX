@@ -13,6 +13,7 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Sparkles,
   Square,
   Store,
   ThumbsDown,
@@ -34,6 +35,7 @@ import { VoiceWaveIcon } from './VoiceMode';
 import { getVoiceChatId, openOrbiexVoice, setVoiceChatId, subscribeVoiceTurns } from '../voiceBus';
 import { useCopilotInfo } from '../copilotBridge';
 import { openCopilotInstallModal } from '../PermissionsOnboardingModal';
+import { isMobileDevice } from '../localMediaVault';
 
 /* ─────────────────────────── types ─────────────────────────── */
 
@@ -714,33 +716,45 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
           <span className="hidden min-w-0 flex-1 truncate text-center text-[12.5px] text-[var(--mvz-dim)] sm:block">{chat?.title ?? 'Nova conversa'}</span>
 
           <div className="ml-auto flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={openCopilotInstallModal}
-              title={
-                copilotInfo.isLatest
-                  ? 'Copilot v2.6.7 (Downloads + Modo Turbo + Chat do Flow) Conectado'
-                  : copilotInfo.installed
-                  ? 'Atualizar Extensão para Copilot v2.6.7'
-                  : 'Baixar e ativar Extensão Orbiex Copilot v2.6.7'
-              }
-              className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
-                copilotInfo.isLatest
-                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
-                  : copilotInfo.installed
-                  ? 'border-amber-400/50 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25'
-                  : 'border-[var(--mvz-gold)]/45 bg-[var(--mvz-gold)]/12 text-[var(--mvz-gold-light)] hover:bg-[var(--mvz-gold)]/20'
-              }`}
-            >
-              <Puzzle size={13} />
-              <span className="hidden md:inline">
-                {copilotInfo.isLatest
-                  ? 'Copilot v2.6.7 Ativo'
-                  : copilotInfo.installed
-                  ? 'Atualizar Copilot v2.6.7'
-                  : 'Extensão Copilot'}
-              </span>
-            </button>
+            {isMobileDevice() ? (
+              <button
+                type="button"
+                onClick={openCopilotInstallModal}
+                title="Modo Celular Nativo (Voz + Galeria + Área de Transferência sem extensão)"
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <Sparkles size={13} />
+                <span className="hidden xs:inline sm:inline">Modo Celular</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={openCopilotInstallModal}
+                title={
+                  copilotInfo.isLatest
+                    ? 'Copilot v2.6.7 (Downloads + Modo Turbo + Chat do Flow) Conectado'
+                    : copilotInfo.installed
+                    ? 'Atualizar Extensão para Copilot v2.6.7'
+                    : 'Baixar e ativar Extensão Orbiex Copilot v2.6.7'
+                }
+                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                  copilotInfo.isLatest
+                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                    : copilotInfo.installed
+                    ? 'border-amber-400/50 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25'
+                    : 'border-[var(--mvz-gold)]/45 bg-[var(--mvz-gold)]/12 text-[var(--mvz-gold-light)] hover:bg-[var(--mvz-gold)]/20'
+                }`}
+              >
+                <Puzzle size={13} />
+                <span className="hidden md:inline">
+                  {copilotInfo.isLatest
+                    ? 'Copilot v2.6.7 Ativo'
+                    : copilotInfo.installed
+                    ? 'Atualizar Copilot v2.6.7'
+                    : 'Extensão Copilot'}
+                </span>
+              </button>
+            )}
 
             <div className="flex items-center gap-2 text-[11px] font-semibold text-[var(--mvz-muted)]">
               <span className={`h-1.5 w-1.5 rounded-full ${busy ? 'mvz-dot bg-[var(--mvz-gold)]' : 'bg-[var(--mvz-green)]'}`} />

@@ -135,7 +135,7 @@ export function PermissionsOnboardingModal() {
 
   useEffect(() => {
     const onManualOpen = () => {
-      setStep('extension');
+      setStep(isMobileDevice() ? 'terms' : 'extension');
       setOpen(true);
     };
     window.addEventListener(OPEN_COPILOT_EVENT, onManualOpen);
@@ -242,7 +242,14 @@ export function PermissionsOnboardingModal() {
       /* ignore */
     }
 
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    const isMobile = isMobileDevice();
+    if (isMobile && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        void Notification.requestPermission().catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    }
     saveTermsAccepted();
     setActivating(false);
 

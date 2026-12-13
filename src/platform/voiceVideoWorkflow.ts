@@ -11,7 +11,12 @@ import {
   copilotOpenTab,
   copilotSmartAction,
 } from './copilotBridge';
-import { setAgentClipboard } from './clipboard';
+import { copyText, setAgentClipboard } from './clipboard';
+import {
+  copyLocalImageToClipboard,
+  saveDataUrlToVault,
+  type LocalImageRecord,
+} from './localMediaVault';
 
 const GOOGLE_FLOW_URL = 'https://labs.google/fx/pt/tools/flow';
 
@@ -104,6 +109,40 @@ export async function triggerSilentImageDownload(url: string, filename: string):
     return true;
   } catch {
     return false;
+  }
+}
+
+async function prepareProductMediaRecord(url: string, filename: string): Promise<LocalImageRecord | null> {
+  if (!url) return null;
+  const resolvedUrl = url.startsWith('http') || url.startsWith('data:') ? url : url.startsWith('/') ? url : `/${url}`;
+  try {
+    let dataUrl = resolvedUrl.startsWith('data:') ? resolvedUrl : '';
+    let mime = 'image/jpeg';
+    if (!dataUrl) {
+      const res = await fetch(resolvedUrl);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      mime = blob.type || 'image/jpeg';
+      dataUrl = await new Promise<string>((resolve) => {
+        try {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+        } catch {
+          resolve('');
+        }
+      });
+    } else {
+      const m = /^data:([^;]+);/i.exec(dataUrl);
+      if (m?.[1]) mime = m[1];
+    }
+    if (!dataUrl) return null;
+    const rec = await saveDataUrlToVault(filename, mime, dataUrl, 'download');
+    void copyLocalImageToClipboard(rec).catch(() => false);
+    return rec;
+  } catch {
+    return null;
   }
 }
 
@@ -521,8 +560,17 @@ export async function runVideoPromptsInFlow(opts: {
   attachImage?: boolean;
   sendNow?: boolean;
   hasExtension: boolean;
+  isMobile?: boolean;
   onStatus?: (label: string) => void;
-}): Promise<{ ok: boolean; summary: string; needsUpdate?: boolean; flowUrl?: string }> {
+}): Promise<{
+  ok: boolean;
+  summary: string;
+  needsUpdate?: boolean;
+  mobileMode?: boolean;
+  flowUrl?: string;
+  copiedPrompt?: string;
+  preparedMedia?: LocalImageRecord | null;
+}> {
   const prevState = getActiveVideoWorkflow();
   let product = prevState.product;
 
@@ -545,8 +593,10 @@ export async function runVideoPromptsInFlow(opts: {
   }
 
   const preparedTexts = prompts.map((c) => preparePromptForFlow(c, product)).filter(Boolean);
-  if (preparedTexts[0]) {
-    setAgentClipboard(preparedTexts[0]);
+  const combinedPrompt = preparedTexts[0] || '';
+  if (combinedPrompt) {
+    setAgentClipboard(combinedPrompt);
+    void copyText(combinedPrompt).catch(() => false);
   }
 
   setActiveVideoWorkflow({
@@ -557,6 +607,22 @@ export async function runVideoPromptsInFlow(opts: {
   });
 
   if (!opts.hasExtension) {
+    if (opts.isMobile) {
+      const preparedMedia =
+        opts.attachImage !== false && product?.image
+          ? await prepareProductMediaRecord(product.image, buildSafeProductFilename(product.name))
+          : null;
+      const formatLabel = canonicalFormat || chosenFormat || prompts[0]?.filterCategory || 'Padrão';
+      const namesList = prompts.map((p) => `"${p.title}"`).join(' e ');
+      return {
+        ok: true,
+        mobileMode: true,
+        flowUrl: GOOGLE_FLOW_URL,
+        copiedPrompt: combinedPrompt,
+        preparedMedia,
+        summary: `Pronto para o celular! Copiei o prompt ${namesList} (${formatLabel}) para a área de transferência${preparedMedia ? ` e deixei a foto de "${product?.name || 'produto'}" no cartão na tela` : ''}. Toque para abrir o Google Flow, envie a foto e toque em Colar!`,
+      };
+    }
     return {
       ok: false,
       summary: `Copiei o prompt "${prompts[0].title}" para a memória, mas a Extensão Orbiex Copilot precisa estar ativa para colar e enviar dentro do Google Flow.`,
@@ -656,13 +722,17 @@ export async function runStartVideoWorkflow(opts: {
   formatHint?: string;
   promptRefs?: string;
   hasExtension: boolean;
+  isMobile?: boolean;
   onStatus?: (label: string) => void;
 }): Promise<{
   ok: boolean;
   summary: string;
   flowUrl?: string;
   needsUpdate?: boolean;
+  mobileMode?: boolean;
   product?: WinningProduct | null;
+  preparedMedia?: LocalImageRecord | null;
+  copiedPrompt?: string;
 }> {
   opts.onStatus?.('Selecionando produto campeão e preparando Flow...');
 
@@ -678,6 +748,54 @@ export async function runStartVideoWorkflow(opts: {
   const fileName = buildSafeProductFilename(product.name);
 
   if (!opts.hasExtension) {
+    if (opts.isMobile) {
+      const [dlOk, preparedMedia] = await Promise.all([
+        triggerSilentImageDownload(product.image, fileName),
+        prepareProductMediaRecord(product.image, fileName),
+      ]);
+      const resolvedFormat = resolveCanonicalPromptFormat(opts.formatHint);
+      setActiveVideoWorkflow({
+        active: true,
+        product,
+        format: resolvedFormat,
+        selectedPrompts: [],
+        flowUrl: GOOGLE_FLOW_URL,
+        imageAttachedInFlow: false,
+        imageDownloadedBackup: dlOk,
+        startedAt: Date.now(),
+      });
+      if (resolvedFormat && opts.promptRefs) {
+        const subRes = await runVideoPromptsInFlow({
+          format: resolvedFormat,
+          promptRefs: opts.promptRefs,
+          attachImage: true,
+          sendNow: true,
+          hasExtension: false,
+          isMobile: true,
+          onStatus: opts.onStatus,
+        });
+        return {
+          ...subRes,
+          product,
+          preparedMedia: subRes.preparedMedia || preparedMedia,
+        };
+      }
+      const reasonTxt =
+        reason === 'newest'
+          ? 'produto mais recente da aba Produtos'
+          : reason === 'best_score'
+          ? `melhor produto do catálogo (score ${product.score})`
+          : 'produto escolhido';
+      return {
+        ok: true,
+        mobileMode: true,
+        flowUrl: GOOGLE_FLOW_URL,
+        product,
+        preparedMedia,
+        summary: `Modo celular pronto! Selecionei "${product.name}" (${reasonTxt}, ${product.category}) e já deixei a foto pronta no cartão na tela para compartilhar/abrir no Google Flow. Pergunte qual formato e prompt da Biblioteca o usuário quer copiar agora (ex.: POV, Trocas, Animações, Cabide). Outras opções: ${alternatives.slice(0, 3).join(', ')}.`,
+      };
+    }
+
     const dlOk = await triggerSilentImageDownload(product.image, fileName);
     setActiveVideoWorkflow({
       active: true,

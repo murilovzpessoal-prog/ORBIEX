@@ -30,8 +30,21 @@ export interface SpeechGateDrainResult {
  * - Se o usuário voltar a falar dentro dos 3s (ex.: comando emendado), descarta o áudio pendente antigo.
  * - Se o usuário falar enquanto a IA já está reproduzindo, corta imediatamente (0ms) e reinicia os 3s.
  */
-export function createSpeechGateController(silenceGateMs = VOICE_SILENCE_GATE_MS) {
-  let noiseFloor = 0.014;
+export function createSpeechGateController(
+  silenceGateMs = VOICE_SILENCE_GATE_MS,
+  opts?: { mobile?: boolean }
+) {
+  const mobile = Boolean(opts?.mobile);
+  const initialNoiseFloor = mobile ? 0.0045 : 0.014;
+  const minFloor = mobile ? 0.003 : 0.008;
+  const maxFloor = mobile ? 0.025 : 0.045;
+  const idleMinThreshold = mobile ? 0.0075 : 0.022;
+  const idleFloorMult = mobile ? 1.8 : 2.6;
+  const speakMinThreshold = mobile ? 0.032 : 0.06;
+  const speakFloorMult = mobile ? 3.0 : 3.8;
+  const idleNeededFrames = mobile ? 2 : 3;
+
+  let noiseFloor = initialNoiseFloor;
   let consecutiveVoiceFrames = 0;
   let hasUserSpoken = false;
   let lastSpeechAt = 0;
@@ -41,7 +54,7 @@ export function createSpeechGateController(silenceGateMs = VOICE_SILENCE_GATE_MS
   let dropRestOfTurn = false;
 
   function reset(): void {
-    noiseFloor = 0.014;
+    noiseFloor = initialNoiseFloor;
     consecutiveVoiceFrames = 0;
     hasUserSpoken = false;
     lastSpeechAt = 0;
@@ -83,16 +96,17 @@ export function createSpeechGateController(silenceGateMs = VOICE_SILENCE_GATE_MS
 
   function onMicFrame(rmsValue: number, now: number): SpeechGateMicResult {
     if (!isCurrentlySpeaking && rmsValue < noiseFloor * 1.5) {
-      noiseFloor = Math.min(0.045, Math.max(0.008, noiseFloor * 0.96 + rmsValue * 0.04));
+      noiseFloor = Math.min(maxFloor, Math.max(minFloor, noiseFloor * 0.96 + rmsValue * 0.04));
     }
 
     const threshold = isCurrentlySpeaking
-      ? Math.max(0.06, noiseFloor * 3.8)
-      : Math.max(0.022, noiseFloor * 2.6);
+      ? Math.max(speakMinThreshold, noiseFloor * speakFloorMult)
+      : Math.max(idleMinThreshold, noiseFloor * idleFloorMult);
+    const neededFrames = isCurrentlySpeaking ? 3 : idleNeededFrames;
 
     if (rmsValue >= threshold) {
       consecutiveVoiceFrames++;
-      if (consecutiveVoiceFrames >= 3) {
+      if (consecutiveVoiceFrames >= neededFrames) {
         return registerSpeechActivity(now);
       }
       return { speechDetected: false, shouldInterruptPlayback: false, shouldDiscardQueued: false };

@@ -1092,12 +1092,11 @@ export function SupportChatView({ onNavigate }: Props) {
     }));
 
     const aiReplyPromise = (async (): Promise<string | null> => {
+      let authBlockedStatus = 0;
       try {
-        const { getAiAuthHeaders } = await import('../authSession');
-        const headers = await getAiAuthHeaders();
-        const res = await fetch('/api/ai-chat', {
+        const { fetchAiEndpoint } = await import('../authSession');
+        const res = await fetchAiEndpoint('/api/ai-chat', {
           method: 'POST',
-          headers,
           body: JSON.stringify({
             prompt: text,
             messages: historyForAI,
@@ -1105,7 +1104,9 @@ export function SupportChatView({ onNavigate }: Props) {
             supportStyle: model,
           }),
         });
-        if (res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          authBlockedStatus = res.status;
+        } else if (res.ok) {
           const data = await res.json();
           if (data?.reply && typeof data.reply === 'string' && data.reply.trim().length > 10) {
             return data.reply.trim();
@@ -1113,6 +1114,11 @@ export function SupportChatView({ onNavigate }: Props) {
         }
       } catch {
         // Fallback direto para gateway LLM se estiver em ambiente sem serverless
+      }
+      if (authBlockedStatus) {
+        return authBlockedStatus === 403
+          ? 'Seu acesso à IA está suspenso ou não autorizado para esta conta.'
+          : 'Sua sessão de IA expirou ou precisa ser reativada. Clique em "Reativar / Entrar novamente" no topo da tela para usar o suporte com IA.';
       }
 
       try {

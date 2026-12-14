@@ -160,7 +160,7 @@ export function PromptsView({
         document.body.style.overflow = orig;
       };
     }
-  }, [activeModalPrompt]);
+  }, [isActive, activeModalPrompt]);
 
   // Reset pagination when filter or search changes
   useEffect(() => {

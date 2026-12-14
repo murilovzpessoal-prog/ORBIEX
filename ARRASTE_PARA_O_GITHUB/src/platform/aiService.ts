@@ -171,12 +171,11 @@ export async function generateAIReply(
   );
 
   // 1. Tenta chamar o endpoint oficial serverless de IA no backend da Orbiex
+  let authBlockedStatus = 0;
   try {
-    const { getAiAuthHeaders } = await import('./authSession');
-    const authHeaders = await getAiAuthHeaders();
-    const res = await fetch('/api/ai-chat', {
+    const { fetchAiEndpoint } = await import('./authSession');
+    const res = await fetchAiEndpoint('/api/ai-chat', {
       method: 'POST',
-      headers: authHeaders,
       body: JSON.stringify({
         prompt,
         messages: history.map((h) => ({ role: h.role, content: h.text })),
@@ -187,7 +186,16 @@ export async function generateAIReply(
       }),
     });
 
-    if (res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      authBlockedStatus = res.status;
+    } else if (res.status === 429) {
+      const errJson = await res.json().catch(() => null);
+      return {
+        steps: ['Verificando limite de uso...'],
+        text: errJson?.error || 'Muitas mensagens em sequência. Aguarde alguns segundos antes de enviar outra pergunta.',
+        suggestions: ['Tentar novamente em alguns segundos'],
+      };
+    } else if (res.ok) {
       const data = await res.json();
       if (data.success && data.reply) {
         const rawHist = history.map((h) => h.text);
@@ -218,6 +226,17 @@ export async function generateAIReply(
     }
   } catch (err) {
     console.warn('Aviso: endpoint serverless de chat não respondeu:', err);
+  }
+
+  if (authBlockedStatus && !(config.apiKey.trim() && config.provider !== 'native')) {
+    return {
+      steps: ['Sessão de IA não validada'],
+      text:
+        authBlockedStatus === 403
+          ? 'Seu acesso à IA está suspenso ou não autorizado para esta conta.'
+          : 'Sua sessão de IA expirou ou precisa ser reativada. Toque em "Reativar / Entrar novamente" no topo da tela para liberar o Agente Orbiex.',
+      suggestions: [],
+    };
   }
 
   // 2. Se o cliente tiver configurado uma chave direta no navegador (Gemini, OpenAI, Groq)

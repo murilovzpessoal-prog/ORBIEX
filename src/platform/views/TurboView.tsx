@@ -612,11 +612,9 @@ export function TurboView({ onUse }: { onUse?: (prompt: string) => void }) {
     const localPack = buildDynamicTurboPack(currentMascot, userIdea, episodeTitle, plotTwist, ctaType);
 
     const aiRequest = import('../authSession')
-      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
-      .then((headers) =>
-        fetch('/api/generate-prompt', {
+      .then(({ fetchAiEndpoint }) =>
+        fetchAiEndpoint('/api/generate-prompt', {
           method: 'POST',
-          headers,
       body: JSON.stringify({
         mode: 'turbo',
         mascotName: currentMascot.name,

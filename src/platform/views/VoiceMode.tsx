@@ -54,7 +54,7 @@ import {
   shouldBlockUnrequestedLocalAttach,
   shouldBlockUnrequestedNewProjectClick,
 } from '../voiceVideoWorkflow';
-import { getAiAuthHeaders } from '../authSession';
+import { fetchAiEndpoint } from '../authSession';
 import {
   computePcm16Rms,
   createSpeechGateController,
@@ -578,6 +578,7 @@ function buildSystemPrompt(
     .join('\n');
 
   const mobileNoExt = Boolean(opts?.isMobile && !opts?.hasExtension);
+  const desktopNoExt = Boolean(!opts?.isMobile && !opts?.hasExtension);
   const execRules = mobileNoExt
     ? `EXECUÇÃO E PERMISSÕES (MODO CELULAR NATIVO — SEM EXTENSÃO):
 - Você está rodando no celular (Android/iOS), onde navegadores não suportam extensões. NUNCA peça para instalar ou ativar extensão do Chrome!
@@ -585,6 +586,10 @@ function buildSystemPrompt(
 - Sites externos (Flow, Kling, TikTok, Canva...): open_destination e return_to_open_tab abrem/reaproveitam a aba externa e exibem botão direto de acesso rápido na tela sem fechar a Orbiex.
 - Voltar para a Orbiex ("volta para a Orbiex"): sempre preparamos a tela e tentamos puxar o foco; se o sistema do celular bloquear a troca automática de aba em segundo plano, avise com naturalidade em 1 frase curta que basta tocar na aba da Orbiex ou na notificação para alternar.
 - Para enviar fotos/prompts ao Flow no celular: start_video_workflow / run_video_prompts_in_flow / attach_local_image_to_flow / paste_copied_content preparam a foto no cartão (Compartilhar/Copiar) e copiam o prompt para a área de transferência do celular. NUNCA finja que clicou dentro de outro site de terceiros no celular.`
+    : desktopNoExt
+    ? `EXECUÇÃO E PERMISSÕES (COMPUTADOR — SEM EXTENSÃO COPILOT ATIVA):
+- Dentro da plataforma Orbiex você tem 100% de controle nativo: navegar entre abas, clicar botões/filtros, copiar prompts/headlines, baixar imagens e abrir sites externos em nova aba.
+- Para clicar, digitar ou enviar fotos DENTRO de sites externos (Google Flow, Kling, TikTok), o usuário precisa ativar a Extensão Orbiex Copilot v2.6.7. Avise com naturalidade somente se ele pedir uma ação dentro de um site externo.`
     : `EXECUÇÃO E PERMISSÕES (Orbiex Copilot v2.6.7 ativo):
 - Você PODE abrir sites, clicar, digitar, copiar, colar, abrir Finder/Downloads ("finder"), baixar imagens e enviar fotos locais no Flow via funções. Nunca diga que não tem acesso.
 - MODO MANUAL POR PADRÃO:
@@ -681,6 +686,19 @@ function makeImpulse(ctx: BaseAudioContext, seconds = 0.35, decay = 3.2): AudioB
   return buf;
 }
 
+async function openMicrophoneStream(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('getUserMedia unavailable');
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
 /* ───────── componente ───────── */
 
 export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName, currentView }: Props) {
@@ -688,7 +706,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const [userCaption, setUserCaption] = useState('');
   const [agentCaption, setAgentCaption] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [sessionNeedsReauth, setSessionNeedsReauth] = useState(false);
   const [actionBanner, setActionBanner] = useState<ActionBannerState | null>(null);
+  const lastVoiceTokenFetchedAtRef = useRef(0);
   const [aiFx] = useState<boolean>(() => {
     try {
       return localStorage.getItem('orbiex_voice_fx') !== 'off';
@@ -819,9 +839,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     recoveringHardwareRef.current = true;
     const snapSession = sessionRef.current;
     try {
-      const freshStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
+      const freshStream = await openMicrophoneStream();
       if (snapSession !== sessionRef.current || !openRef.current) {
         freshStream.getTracks().forEach((t) => t.stop());
         return;
@@ -1088,6 +1106,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setErrorMsg('');
     setUserCaption('');
     setAgentCaption('');
+    setSessionNeedsReauth(false);
     userTextRef.current = '';
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
@@ -1108,10 +1127,20 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const AC: typeof AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AC) {
+      setErrorMsg('Seu navegador não suporta áudio em tempo real. Use Google Chrome, Edge ou Safari atualizado.');
+      go('error');
+      return;
+    }
 
     // 1) saída de áudio + cadeia de assinatura sonora "IA"
     try {
-      const out = new AC({ sampleRate: 24000 });
+      let out: AudioContext;
+      try {
+        out = new AC({ sampleRate: 24000 });
+      } catch {
+        out = new AC();
+      }
       outCtxRef.current = out;
       const input = out.createGain();
       const analyser = out.createAnalyser();
@@ -1170,9 +1199,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
     // 2) microfone
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
+      const stream = await openMicrophoneStream();
       if (mySession !== sessionRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -1310,24 +1337,54 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       hasExtension: isCopilotInstalled(),
     });
 
+    const fetchEphemeralVoiceToken = async (): Promise<{
+      token: string;
+      models?: string[];
+      errorMsg?: string;
+      needsReauth?: boolean;
+    }> => {
+      const elapsed = Date.now() - lastVoiceTokenFetchedAtRef.current;
+      if (lastVoiceTokenFetchedAtRef.current > 0 && elapsed < 1350) {
+        await new Promise((r) => window.setTimeout(r, 1350 - elapsed));
+      }
+      if (mySession !== sessionRef.current) return { token: '' };
+      lastVoiceTokenFetchedAtRef.current = Date.now();
+
+      const r = await fetchAiEndpoint('/api/voice-token', { method: 'POST' });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 401 || r.status === 403 || r.status === 429 || r.status === 503) {
+        return {
+          token: '',
+          needsReauth: r.status === 401 || r.status === 403,
+          errorMsg:
+            d?.error ||
+            (r.status === 429
+              ? 'Limite de sessões de voz atingido hoje para proteger seus créditos.'
+              : 'Sessão expirada ou chave de IA indisponível.'),
+        };
+      }
+      if (!r.ok) {
+        return { token: '', errorMsg: d?.error || '' };
+      }
+      return {
+        token: d.token || '',
+        models: Array.isArray(d.models) && d.models.length ? d.models : undefined,
+      };
+    };
+
     let authErrorMsg = '';
     for (let attempt = 0; attempt < models.length; attempt++) {
       if (mySession !== sessionRef.current) return;
       let token = '';
       try {
-        const headers = await getAiAuthHeaders();
-        const r = await fetch('/api/voice-token', { method: 'POST', headers });
-        const d = await r.json().catch(() => ({}));
-        if (r.status === 401 || r.status === 403 || r.status === 429 || r.status === 503) {
-          authErrorMsg =
-            d?.error ||
-            (r.status === 429
-              ? 'Limite de sessões de voz atingido hoje para proteger seus créditos.'
-              : 'Sessão expirada ou chave de IA indisponível.');
+        const resTok = await fetchEphemeralVoiceToken();
+        if (resTok.errorMsg) {
+          authErrorMsg = resTok.errorMsg;
+          if (resTok.needsReauth) setSessionNeedsReauth(true);
           break;
         }
-        token = d.token || '';
-        if (Array.isArray(d.models) && d.models.length && attempt === 0) models = d.models;
+        token = resTok.token;
+        if (resTok.models && attempt === 0) models = resTok.models;
       } catch {
         /* tenta novamente */
       }
@@ -2605,14 +2662,15 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       if (firstTry.connected) return;
       if (mySession !== sessionRef.current) return;
 
-      // Fallback de compatibilidade se o modelo rejeitar realtimeInputConfig (token é uses: 1, pede outro na próxima)
+      // Fallback de compatibilidade se o modelo rejeitar realtimeInputConfig (token é uses: 1, pede outro respeitando cooldown)
       if (attempt === models.length - 1) {
         try {
-          const headers = await getAiAuthHeaders();
-          const r2 = await fetch('/api/voice-token', { method: 'POST', headers });
-          const d2 = await r2.json();
-          if (d2.token) {
-            token = d2.token;
+          const resTok2 = await fetchEphemeralVoiceToken();
+          if (resTok2.errorMsg) {
+            authErrorMsg = resTok2.errorMsg;
+            if (resTok2.needsReauth) setSessionNeedsReauth(true);
+          } else if (resTok2.token) {
+            token = resTok2.token;
             const retryBare = await sendSetupAndConnect(false);
             if (retryBare.connected) return;
           }
@@ -2835,6 +2893,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     micCtxRef.current?.resume().catch(() => {});
     const p = phaseRef.current;
     if (p === 'error') {
+      if (compact && sessionNeedsReauth) {
+        setCompact(false);
+        return;
+      }
       teardown();
       connect();
     } else if (p === 'speaking') {
@@ -3320,7 +3382,21 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
         <div className="mt-4 sm:mt-6 min-h-[92px] w-full max-w-xl text-center">
           {phase === 'error' ? (
-            <p className="text-[14px] leading-relaxed text-rose-300/90">{errorMsg}</p>
+            <div className="flex flex-col items-center gap-3">
+              <p className="text-[14px] leading-relaxed text-rose-300/90">{errorMsg}</p>
+              {sessionNeedsReauth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    window.dispatchEvent(new CustomEvent('orbiex:force-logout'));
+                  }}
+                  className="mvz-btn-grad rounded-full px-5 py-2 text-[12px] font-black uppercase tracking-wide text-black shadow-lg"
+                >
+                  Entrar novamente / Reativar Sessão
+                </button>
+              )}
+            </div>
           ) : agentCaption && (phase === 'speaking' || phase === 'listening') ? (
             <p className="mx-auto max-h-[130px] overflow-y-auto text-[15px] sm:text-[16px] leading-relaxed text-white/90">{agentCaption}</p>
           ) : userCaption ? (

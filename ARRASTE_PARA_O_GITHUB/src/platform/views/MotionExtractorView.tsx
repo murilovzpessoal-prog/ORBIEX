@@ -462,11 +462,9 @@ export function MotionExtractorView({ onUse }: { onUse?: (prompt: string) => voi
     const abortTimer = setTimeout(() => controller.abort(), 25000);
 
     const aiPromise: Promise<SampleVideoPreset | null> = import('../authSession')
-      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
-      .then((headers) =>
-        fetch('/api/generate-prompt', {
+      .then(({ fetchAiEndpoint }) =>
+        fetchAiEndpoint('/api/generate-prompt', {
           method: 'POST',
-          headers,
           body: JSON.stringify({
             mode: 'motion',
             videoName,

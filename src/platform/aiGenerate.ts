@@ -16,7 +16,7 @@ export interface AIGenerateOptions {
   timeoutMs?: number;
 }
 
-import { getAiAuthHeaders } from './authSession';
+import { fetchAiEndpoint } from './authSession';
 
 const MEMORY_PREFIX = 'orbiex_gen_memory_v1:';
 const GEN_DEDUP_CACHE = new Map<string, { data: unknown; exp: number }>();
@@ -53,10 +53,8 @@ export async function aiGenerateJSON<T = any>(opts: AIGenerateOptions): Promise<
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), opts.timeoutMs ?? 30000);
   try {
-    const headers = await getAiAuthHeaders();
-    const res = await fetch('/api/ai-generate', {
+    const res = await fetchAiEndpoint('/api/ai-generate', {
       method: 'POST',
-      headers,
       body: JSON.stringify({
         task: opts.task,
         input: opts.input,
@@ -113,10 +111,8 @@ export async function aiDeepAuditJSON<T = any>(opts: { // eslint-disable-line @t
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), opts.timeoutMs ?? 35000);
   try {
-    const headers = await getAiAuthHeaders();
-    const res = await fetch('/api/ai-generate', {
+    const res = await fetchAiEndpoint('/api/ai-generate', {
       method: 'POST',
-      headers,
       body: JSON.stringify({
         mode: 'deep_audit',
         targetUrl: opts.targetUrl || '',

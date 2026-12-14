@@ -511,11 +511,9 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     setIsRegenerating(true);
 
     import('../authSession')
-      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
-      .then((headers) =>
-        fetch('/api/generate-prompt', {
+      .then(({ fetchAiEndpoint }) =>
+        fetchAiEndpoint('/api/generate-prompt', {
           method: 'POST',
-          headers,
           body: JSON.stringify({
             mode: 'hooks',
             productName: nameTarget,

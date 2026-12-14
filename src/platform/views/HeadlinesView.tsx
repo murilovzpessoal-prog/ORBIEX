@@ -915,11 +915,9 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const timer = window.setTimeout(() => controller.abort(), 20000);
 
     return import('../authSession')
-      .then(({ getAiAuthHeaders }) => getAiAuthHeaders())
-      .then((headers) =>
-        fetch('/api/generate-prompt', {
+      .then(({ fetchAiEndpoint }) =>
+        fetchAiEndpoint('/api/generate-prompt', {
           method: 'POST',
-          headers,
           body: JSON.stringify({
             mode: 'headlines',
             clothingName: nameTarget,

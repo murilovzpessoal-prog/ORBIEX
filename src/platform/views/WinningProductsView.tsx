@@ -126,7 +126,7 @@ export function WinningProductsView({
         document.body.style.overflow = orig;
       };
     }
-  }, [activeModal, showAddModal]);
+  }, [isActive, activeModal, showAddModal]);
 
   const filtered = products.filter((p) => {
     const matchesCat = selectedCat === 'Todos' || p.category === selectedCat;

@@ -143,13 +143,12 @@ async function generatePromptAssistantReply(userIdea: string, history: PromptMes
       text: m.text,
     }));
 
+  let authBlockedStatus = 0;
+  const cfg = getAIConfig();
   try {
-    const cfg = getAIConfig();
-    const { getAiAuthHeaders } = await import('../authSession');
-    const headers = await getAiAuthHeaders();
-    const res = await fetch('/api/generate-prompt', {
+    const { fetchAiEndpoint } = await import('../authSession');
+    const res = await fetchAiEndpoint('/api/generate-prompt', {
       method: 'POST',
-      headers,
       body: JSON.stringify({
         idea: userIdea,
         messages: cleanHistory,
@@ -157,12 +156,19 @@ async function generatePromptAssistantReply(userIdea: string, history: PromptMes
         provider: cfg.provider !== 'native' ? cfg.provider : undefined,
       }),
     });
-    if (res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      authBlockedStatus = res.status;
+    } else if (res.ok) {
       const data = await res.json();
       if (data.reply) return data.reply;
     }
   } catch (e) {
     console.warn('API de geração de prompt indisponível, tentando gateway secundário:', e);
+  }
+  if (authBlockedStatus && !(cfg.apiKey?.trim() && cfg.provider !== 'native')) {
+    return authBlockedStatus === 403
+      ? 'Seu acesso à IA está suspenso ou não autorizado para esta conta.'
+      : 'Sua sessão de IA expirou ou precisa ser reativada. Clique em "Reativar / Entrar novamente" no topo da tela para continuar gerando prompts.';
   }
 
   try {

@@ -188,11 +188,26 @@ export function PermissionsOnboardingModal() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleDismiss();
+      if (e.key === 'Escape') {
+        setOpen(false);
+        if (step === 'terms') {
+          const key = getPermissionsDismissedKey();
+          try {
+            sessionStorage.setItem(key, '1');
+          } catch {
+            /* ignore */
+          }
+          try {
+            localStorage.setItem(key, '1');
+          } catch {
+            /* ignore */
+          }
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [open, step]);
 
   const saveTermsAccepted = () => {
     const email = getUserEmail();

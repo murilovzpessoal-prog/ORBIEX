@@ -33,7 +33,7 @@ import { PermissionsOnboardingModal } from './PermissionsOnboardingModal';
 import { LoginView } from './views/LoginView';
 import { VoiceMode } from './views/VoiceMode';
 import { getLoggedUserEmail, isAdminEmail } from './adminConfig';
-import { clearAiSessionTokens, refreshAiSessionIfNeeded } from './authSession';
+import { AI_AUTH_REQUIRED_EVENT, clearAiSessionTokens, refreshAiSessionIfNeeded } from './authSession';
 import { emitVoiceTurn, getVoiceHistory, onVoiceOpenRequest, type VoiceTurn } from './voiceBus';
 import { prefetchProductsCatalog } from './productsStore';
 import { prefetchPromptsCatalog } from './promptsStore';
@@ -97,6 +97,7 @@ export default function PlatformApp() {
   const [seed, setSeed] = useState<string>();
   const [startNew, setStartNew] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authRequiredMsg, setAuthRequiredMsg] = useState<string | null>(null);
 
   // Orbiex Voice GLOBAL: a sessão de voz sobrevive à troca de abas
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -165,6 +166,7 @@ export default function PlatformApp() {
       localStorage.setItem('orbiex_logged_out', 'true');
     } catch {}
     setSettingsOpen(false);
+    setAuthRequiredMsg(null);
     setUserEmail('');
     setIsAuthenticated(false);
     setView('members');
@@ -203,14 +205,33 @@ export default function PlatformApp() {
       return;
     }
     if (isAdminEmail(activeEmail)) {
-      void refreshAiSessionIfNeeded(activeEmail);
-      return;
+      let adminCancelled = false;
+      void refreshAiSessionIfNeeded(activeEmail).then(async (sessionOk) => {
+        if (adminCancelled || sessionOk) return;
+        try {
+          const ping = await fetch('/api/check-access', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: activeEmail, mode: 'session' }),
+          });
+          if (!adminCancelled && ping.ok) {
+            setAuthRequiredMsg(
+              'Sua sessão foi atualizada por segurança. Clique ao lado para reativar a IA e o Modo Voz.'
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      });
+      return () => {
+        adminCancelled = true;
+      };
     }
 
     let cancelled = false;
     void (async () => {
       try {
-        await refreshAiSessionIfNeeded(activeEmail);
+        const sessionOk = await refreshAiSessionIfNeeded(activeEmail);
         const res = await fetch('/api/check-access', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -220,6 +241,10 @@ export default function PlatformApp() {
           const json = await res.json().catch(() => null);
           if (json && json.authorized === false) {
             handleLogout();
+          } else if (json && json.authorized === true && !sessionOk) {
+            setAuthRequiredMsg(
+              'Sua sessão foi atualizada por segurança. Clique ao lado para reativar a IA e o Modo Voz.'
+            );
           }
         }
       } catch {
@@ -231,6 +256,24 @@ export default function PlatformApp() {
       cancelled = true;
     };
   }, [isAuthenticated, showingInstructions, userEmail, handleLogout]);
+
+  useEffect(() => {
+    const onAuthRequired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ status?: number }>).detail;
+      setAuthRequiredMsg(
+        detail?.status === 403
+          ? 'Seu acesso à IA está suspenso ou não autorizado para esta conta.'
+          : 'Sua sessão de IA expirou ou precisa ser reativada. Entre novamente para liberar o Agente e o Modo Voz.'
+      );
+    };
+    const onForceLogout = () => handleLogout();
+    window.addEventListener(AI_AUTH_REQUIRED_EVENT, onAuthRequired);
+    window.addEventListener('orbiex:force-logout', onForceLogout);
+    return () => {
+      window.removeEventListener(AI_AUTH_REQUIRED_EVENT, onAuthRequired);
+      window.removeEventListener('orbiex:force-logout', onForceLogout);
+    };
+  }, [handleLogout]);
 
   const handleLogin = useCallback(
     (email: string, name?: string) => {
@@ -244,6 +287,7 @@ export default function PlatformApp() {
         }
         localStorage.removeItem('orbiex_logged_out');
       } catch {}
+      setAuthRequiredMsg(null);
       setUserEmail(normalized);
       setIsAuthenticated(true);
       if (name) {
@@ -348,6 +392,33 @@ export default function PlatformApp() {
           profile={profile}
           onOpenSettings={() => setSettingsOpen(true)}
         />
+
+        {authRequiredMsg && (
+          <div
+            role="alert"
+            data-orbiex-reauth-banner="1"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-400/30 bg-amber-500/12 px-4 py-2.5 text-[12.5px] text-amber-100"
+          >
+            <span className="font-medium leading-snug">{authRequiredMsg}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="mvz-btn-grad rounded-lg px-3 py-1 text-[11.5px] font-extrabold text-black"
+              >
+                Reativar / Entrar novamente
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthRequiredMsg(null)}
+                aria-label="Fechar aviso de sessão"
+                className="rounded-lg px-2 py-1 text-[11px] text-amber-200/70 hover:bg-white/10 hover:text-white"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        )}
 
         <main id="mvz-main" className="mvz-scroll flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1280px] p-4 md:p-6">

@@ -584,11 +584,9 @@ export async function orbiexSmartAction(input: OrbiexActionInput): Promise<Orbie
 
   if (!chosenUid) {
     try {
-      const { getAiAuthHeaders } = await import('./authSession');
-      const headers = await getAiAuthHeaders();
-      const r = await fetch('/api/ai-generate', {
+      const { fetchAiEndpoint } = await import('./authSession');
+      const r = await fetchAiEndpoint('/api/ai-generate', {
         method: 'POST',
-        headers,
         body: JSON.stringify({
           mode: 'vision_grounding',
           actionType: input.actionType === 'type' ? 'type' : 'click',

@@ -334,6 +334,7 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
 
       try {
         const r = await generateAIReply(prompt, history, model, attachments);
+        if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
         const steps = pro && r.steps.length > 0 ? [...r.steps, 'Revisando métricas e precisão'] : r.steps;
 
         if (steps.length === 0) {
@@ -341,6 +342,7 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
           // Pequeno tempo de pensamento natural (~1100ms)
           const thinkDelay = 1100;
           at(thinkDelay, () => {
+            if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
             patch(chatId, msgId, (m) => ({
               ...m,
               status: 'streaming',
@@ -351,6 +353,10 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
             let pos = 0;
             const step = 2;
             const tick = window.setInterval(() => {
+              if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) {
+                clearInterval(tick);
+                return;
+              }
               pos += step;
               const finished = pos >= words.length;
               const slice = words.slice(0, pos).join('');
@@ -377,22 +383,25 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
           const stepMs = pro ? 650 : 500;
 
           steps.forEach((label, i) => {
-            at(200 + i * stepMs, () =>
+            at(200 + i * stepMs, () => {
+              if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
               patch(chatId, msgId, (m) => ({
                 ...m,
                 steps: [...(m.steps ?? []).filter((s) => s.label !== label), { label, done: false }],
-              }))
-            );
-            at(200 + (i + 1) * stepMs - 80, () =>
+              }));
+            });
+            at(200 + (i + 1) * stepMs - 80, () => {
+              if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
               patch(chatId, msgId, (m) => ({
                 ...m,
                 steps: m.steps?.map((s) => (s.label === label ? { ...s, done: true } : s)),
-              }))
-            );
+              }));
+            });
           });
 
           const startStream = 200 + steps.length * stepMs;
           at(startStream, () => {
+            if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
             patch(chatId, msgId, (m) => ({
               ...m,
               status: 'streaming',
@@ -403,6 +412,10 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
             let pos = 0;
             const step = pro ? 3 : 4;
             const tick = window.setInterval(() => {
+              if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) {
+                clearInterval(tick);
+                return;
+              }
               pos += step;
               const finished = pos >= words.length;
               const slice = words.slice(0, pos).join('');
@@ -427,6 +440,7 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
         }
       } catch (err: any) {
         console.error('Erro na execução do agente:', err);
+        if (active.current?.chatId !== chatId || active.current?.msgId !== msgId) return;
         patch(chatId, msgId, (m) => ({
           ...m,
           text: 'Ocorreu uma instabilidade ao processar sua pergunta. Por favor, tente enviar novamente.',
@@ -724,7 +738,7 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
                 className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/20"
               >
                 <Sparkles size={13} />
-                <span className="hidden xs:inline sm:inline">Modo Celular</span>
+                <span className="inline">Modo Celular</span>
               </button>
             ) : (
               <button
@@ -1109,7 +1123,7 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
                 </button>
                 <button
                   type="submit"
-                  disabled={!busy && !input.trim()}
+                  disabled={!busy && !input.trim() && files.length === 0}
                   aria-label={busy ? 'Parar' : 'Enviar'}
                   className="mvz-btn-grad flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
                 >

@@ -1,34 +1,16 @@
 /**
- * Orbiex AI Security, Auth & Cost-Control Guard
+ * Orbiex AI Security, Auth & Anti-Loop Guard
  * - Zero hardcoded API keys: reads only server environment variables (process.env).
  * - Strict CORS allowlist (orbiex.io, localhost, Vercel previews).
  * - Cryptographic session verification (HMAC session token from /api/check-access OR Supabase Auth JWT).
- * - Per-user burst limiting (memory) + persistent daily quota (Supabase profiles).
- * - Payload trimming & in-memory response caching to prevent token waste.
+ * - Unlimited daily AI text & voice sessions for authenticated users (only anti-loop / anti-DDoS burst guard).
+ * - Payload trimming & in-memory response caching to prevent unnecessary token waste.
  */
 const crypto = require('crypto');
 const { supabase, ADMIN_EMAIL, normalizeEmail } = require('./_supabase-admin.js');
 
-const DEFAULT_DAILY_TEXT_LIMIT = Math.max(
-  10,
-  parseInt(process.env.ORBIEX_DAILY_AI_LIMIT || '120', 10) || 120
-);
-const DEFAULT_DAILY_VOICE_LIMIT = Math.max(
-  2,
-  parseInt(process.env.ORBIEX_DAILY_VOICE_LIMIT || '15', 10) || 15
-);
-const ADMIN_DAILY_TEXT_LIMIT = Math.max(
-  DEFAULT_DAILY_TEXT_LIMIT,
-  parseInt(process.env.ORBIEX_ADMIN_DAILY_AI_LIMIT || '400', 10) || 400
-);
-const ADMIN_DAILY_VOICE_LIMIT = Math.max(
-  DEFAULT_DAILY_VOICE_LIMIT,
-  parseInt(process.env.ORBIEX_ADMIN_DAILY_VOICE_LIMIT || '40', 10) || 40
-);
-
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const AUTH_CACHE_TTL_MS = 3 * 60 * 1000;
-const QUOTA_PREFIX = 'orbiex_ai_quota::';
 const LEGACY_ALLOWED_EMAILS = new Set([
   'brunoaraujo1915@gmail.com',
   'sol.liandra@gmail.com',
@@ -42,7 +24,6 @@ const LEGACY_ALLOWED_EMAILS = new Set([
 const authCheckCache = new Map(); // email -> { ok, isAdmin, exp }
 const burstWindowMap = new Map(); // key -> number[] timestamps
 const lastVoiceIssuedMap = new Map(); // email -> timestamp
-const quotaMemoryCache = new Map(); // quotaRowKey -> { chatCount, voiceCount, totalCount, exp }
 const responseCache = new Map(); // hash -> { value, exp }
 
 function getSigningSecret() {
@@ -269,34 +250,36 @@ function checkBurstWindow(key, maxHits, windowMs) {
   return true;
 }
 
-function utcDayKey() {
-  return new Date().toISOString().slice(0, 10);
-}
-
 async function consumeAiQuota(session, kind = 'chat') {
   const email = session.email;
   const isAdmin = session.isAdmin || email === ADMIN_EMAIL;
   const isVoice = kind === 'voice';
 
-  // 1. Cooldown e burst em memória para impedir loop infinito ou spam
+  // Sem limite diário: usuários autenticados podem iniciar quantas sessões diárias quiserem.
+  // Mantemos apenas proteção anti-loop (bug/spam automatizado em rajada por segundo).
   if (isVoice) {
     const lastTs = lastVoiceIssuedMap.get(email) || 0;
-    if (Date.now() - lastTs < 1200) {
+    if (Date.now() - lastTs < 900) {
       return {
         ok: false,
         status: 429,
         error: 'Aguarde um instante antes de iniciar outra sessão de voz.',
       };
     }
-    if (!checkBurstWindow(`voice:${email}`, 4, 120_000)) {
+    if (!checkBurstWindow(`voice:${email}`, 20, 60_000)) {
       return {
         ok: false,
         status: 429,
-        error: 'Muitas tentativas seguidas de conexão por voz. Aguarde 2 minutos para economizar créditos.',
+        error: 'Muitas tentativas em menos de 1 minuto. Aguarde alguns segundos para reconectar.',
       };
     }
+    lastVoiceIssuedMap.set(email, Date.now());
+    if (lastVoiceIssuedMap.size > 1500) {
+      const firstKey = lastVoiceIssuedMap.keys().next().value;
+      if (firstKey) lastVoiceIssuedMap.delete(firstKey);
+    }
   } else {
-    const burstLimit = isAdmin ? 25 : 14;
+    const burstLimit = isAdmin ? 60 : 35;
     if (!checkBurstWindow(`text:${email}`, burstLimit, 60_000)) {
       return {
         ok: false,
@@ -306,87 +289,15 @@ async function consumeAiQuota(session, kind = 'chat') {
     }
   }
 
-  // 2. Cota diária persistente no Supabase (profiles)
-  const day = utcDayKey();
-  const rowKey = `${QUOTA_PREFIX}${email}::${day}`;
-  const voiceLimit = isAdmin ? ADMIN_DAILY_VOICE_LIMIT : DEFAULT_DAILY_VOICE_LIMIT;
-  const textLimit = isAdmin ? ADMIN_DAILY_TEXT_LIMIT : DEFAULT_DAILY_TEXT_LIMIT;
-
-  let current = quotaMemoryCache.get(rowKey);
-  if (!current || current.exp <= Date.now()) {
-    current = { voiceCount: 0, textCount: 0, exp: Date.now() + 60_000 };
-    try {
-      const { data } = await supabase
-        .from('profiles')
-        .select('avatar_url')
-        .eq('user_email', rowKey)
-        .maybeSingle();
-      if (data?.avatar_url) {
-        const parsed = JSON.parse(data.avatar_url);
-        current.voiceCount = Number(parsed?.voiceCount || 0) || 0;
-        current.textCount = Number(parsed?.textCount || 0) || 0;
-      }
-    } catch {
-      /* segue com fallback em memória */
-    }
-  }
-
-  if (isVoice && current.voiceCount >= voiceLimit) {
-    return {
-      ok: false,
-      status: 429,
-      error: `Limite diário de ${voiceLimit} sessões de voz atingido hoje para proteger os créditos da plataforma.`,
-    };
-  }
-  if (!isVoice && current.textCount >= textLimit) {
-    return {
-      ok: false,
-      status: 429,
-      error: `Limite diário de ${textLimit} gerações de IA atingido hoje. Você pode continuar amanhã ou usar sua própria chave nas Configurações de IA.`,
-    };
-  }
-
-  const nextState = {
-    voiceCount: current.voiceCount + (isVoice ? 1 : 0),
-    textCount: current.textCount + (isVoice ? 0 : 1),
-    exp: Date.now() + 60_000,
-  };
-  quotaMemoryCache.set(rowKey, nextState);
-  if (quotaMemoryCache.size > 800) {
-    const firstKey = quotaMemoryCache.keys().next().value;
-    if (firstKey) quotaMemoryCache.delete(firstKey);
-  }
-  if (isVoice) lastVoiceIssuedMap.set(email, Date.now());
-
-  // Persistência assíncrona controlada (aguarda para manter consistência entre cold starts)
-  try {
-    await supabase.from('profiles').upsert(
-      {
-        user_email: rowKey,
-        name: 'ai_quota',
-        avatar_url: JSON.stringify({
-          voiceCount: nextState.voiceCount,
-          textCount: nextState.textCount,
-          day,
-          updatedAt: Date.now(),
-        }),
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'user_email' }
-    );
-  } catch {
-    /* não derruba o usuário se houver falha pontual de escrita */
-  }
-
   return {
     ok: true,
-    remaining: isVoice ? voiceLimit - nextState.voiceCount : textLimit - nextState.textCount,
+    unlimited: true,
   };
 }
 
 /**
  * Middleware padrão para todos os endpoints de IA da Orbiex:
- * CORS + POST + Autenticação obrigatória + Chave do servidor/cliente + Cota/Rate-limit.
+ * CORS + POST + Autenticação obrigatória + Chave do servidor/cliente + Proteção anti-loop.
  */
 async function guardAiRequest(req, res, opts = {}) {
   const { kind = 'chat', allowUserKeyWithoutQuota = true } = opts;
@@ -404,7 +315,7 @@ async function guardAiRequest(req, res, opts = {}) {
   }
 
   const ip = getClientIp(req);
-  if (!checkBurstWindow(`ip:${ip}`, 40, 60_000)) {
+  if (!checkBurstWindow(`ip:${ip}`, 180, 60_000)) {
     res.status(429).json({ success: false, error: 'Muitas requisições vindas desta rede. Aguarde 1 minuto.' });
     return { ok: false, handled: true };
   }

@@ -1359,7 +1359,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           errorMsg:
             d?.error ||
             (r.status === 429
-              ? 'Limite de sessões de voz atingido hoje para proteger seus créditos.'
+              ? 'Muitas solicitações em sequência. Aguarde alguns segundos e toque na esfera para continuar.'
               : 'Sessão expirada ou chave de IA indisponível.'),
         };
       }
@@ -2726,7 +2726,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     if (wet && ctx) wet.gain.setTargetAtTime(aiFx ? 1 : 0, ctx.currentTime, 0.05);
   }, [aiFx]);
 
-  /* Desconexão automática por inatividade (90s) ou sessão contínua (6 min) para economizar créditos */
+  /* Desconexão automática apenas por inatividade prolongada (5 min) ou sessão contínua (15 min) */
   useEffect(() => {
     if (!open) return;
     const t = window.setInterval(() => {
@@ -2736,20 +2736,20 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       const now = performance.now();
       const idleMs = lastInteractionAtRef.current > 0 ? now - lastInteractionAtRef.current : 0;
       const sessionMs = sessionStartedAtRef.current > 0 ? now - sessionStartedAtRef.current : 0;
-      if (idleMs >= 90_000) {
+      if (idleMs >= 300_000) {
         pausedByCreditLimitRef.current = true;
         commitTurn();
         teardown();
         setErrorMsg(
-          'Modo Voz pausado após 90s em silêncio para economizar créditos. Toque na esfera para continuar.'
+          'Modo Voz pausado após 5 minutos sem interação. Toque na esfera para continuar.'
         );
         go('error');
-      } else if (sessionMs >= 360_000) {
+      } else if (sessionMs >= 900_000) {
         pausedByCreditLimitRef.current = true;
         commitTurn();
         teardown();
         setErrorMsg(
-          'Sessão pausada aos 6 min para evitar acúmulo de tokens. Toque na esfera para continuar.'
+          'Sessão renovada após 15 minutos contínuos. Toque na esfera para continuar.'
         );
         go('error');
       }

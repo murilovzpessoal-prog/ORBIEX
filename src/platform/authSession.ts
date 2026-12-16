@@ -16,7 +16,9 @@ function normalizeEmail(raw?: string | null): string {
 function getActiveLoggedEmail(): string {
   try {
     return normalizeEmail(
-      localStorage.getItem('orbiex_user_email') || localStorage.getItem('orbix_user_email')
+      localStorage.getItem('orbiex_user_email') ||
+        localStorage.getItem('orbix_user_email') ||
+        localStorage.getItem('orbiex_last_account')
     );
   } catch {
     return '';

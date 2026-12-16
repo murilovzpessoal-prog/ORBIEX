@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { SafeCatalogImage } from '../imageMemory';
 import {
   Check,
   Copy,
@@ -997,10 +998,10 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                     key={p.id}
                     className="flex items-center gap-3 rounded-2xl border border-white/10 bg-black/45 p-2.5"
                   >
-                    <img
+                    <SafeCatalogImage
                       src={p.image}
                       alt={p.name}
-                      referrerPolicy="no-referrer"
+                      maxSide={180}
                       className="h-12 w-10 shrink-0 rounded-xl border border-white/10 object-cover"
                     />
                     <div className="min-w-0 flex-1">

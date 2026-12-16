@@ -582,6 +582,7 @@ export function PromptsView({
                     src={resolveMediaUrl(item.mediaUrl)}
                     alt={item.title}
                     loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
                       e.currentTarget.onerror = null;
@@ -598,7 +599,7 @@ export function PromptsView({
                 <div className="relative z-10 flex items-center justify-between gap-2 p-4">
                   <div>
                     {item.isGlobalAdmin && (
-                      <span className="inline-flex items-center rounded-full border border-[var(--mvz-gold)]/55 bg-black/75 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-[var(--mvz-gold-light)] backdrop-blur-md">
+                      <span className="inline-flex items-center rounded-full border border-[var(--mvz-gold)]/55 bg-black/90 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-[var(--mvz-gold-light)]">
                         Novo
                       </span>
                     )}
@@ -610,7 +611,7 @@ export function PromptsView({
                         type="button"
                         disabled={deletingId === item.id}
                         onClick={(e) => void handleDeletePrompt(item.id, item.title, e)}
-                        className="flex h-9 items-center gap-1 rounded-full border border-red-500/45 bg-red-600/85 px-3 text-[10.5px] font-extrabold text-white backdrop-blur-md transition hover:bg-red-500 disabled:opacity-50 shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
+                        className="flex h-9 items-center gap-1 rounded-full border border-red-500/45 bg-red-600/95 px-3 text-[10.5px] font-extrabold text-white transition hover:bg-red-500 disabled:opacity-50 shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
                         title="Excluir prompt da conta de todos os usuários"
                         aria-label="Excluir Prompt"
                       >
@@ -638,7 +639,7 @@ export function PromptsView({
                             e
                           )
                         }
-                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/70 text-white backdrop-blur-md transition-all duration-200 hover:scale-110 hover:border-[var(--mvz-gold)] hover:bg-black/90 shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
+                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/85 text-white transition-all duration-200 hover:scale-110 hover:border-[var(--mvz-gold)] hover:bg-black/95 shadow-[0_4px_12px_rgba(0,0,0,0.6)]"
                         title={`Baixar ${item.title}`}
                         aria-label={`Download rápido ${item.title}`}
                       >
@@ -651,7 +652,7 @@ export function PromptsView({
                     ) : (
                       <button
                         onClick={(e) => toggleFavorite(item.id, e)}
-                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/80 backdrop-blur-md transition-all duration-200 hover:scale-110 hover:border-white/30"
+                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/80 text-white/85 transition-all duration-200 hover:scale-110 hover:border-white/30"
                         aria-label="Favoritar"
                       >
                         <Heart
@@ -696,7 +697,7 @@ export function PromptsView({
                       className={`mt-3.5 flex h-10 w-full items-center justify-center gap-2 rounded-xl border text-[11.5px] font-bold uppercase tracking-wider transition-all duration-200 ${
                         downloadedId === item.id
                           ? 'border-[#7fcf9f] bg-[#7fcf9f]/20 text-[#7fcf9f]'
-                          : 'border-[var(--mvz-gold)]/60 bg-[rgba(212,175,55,0.12)] text-[var(--mvz-gold)] backdrop-blur-md hover:border-[var(--mvz-gold)] hover:bg-[var(--mvz-gold)] hover:text-black shadow-[0_0_12px_rgba(212,175,55,0.15)]'
+                          : 'border-[var(--mvz-gold)]/60 bg-[#1a1509] text-[var(--mvz-gold)] hover:border-[var(--mvz-gold)] hover:bg-[var(--mvz-gold)] hover:text-black shadow-[0_0_12px_rgba(212,175,55,0.15)]'
                       }`}
                     >
                       {downloadedId === item.id ? <Check size={14} /> : <Download size={13} />}
@@ -717,7 +718,7 @@ export function PromptsView({
                       className={`mt-3.5 flex h-10 w-full items-center justify-center gap-2 rounded-xl border text-[11.5px] font-bold uppercase tracking-wider transition-all duration-200 ${
                         isCopied
                           ? 'border-[#7fcf9f] bg-[#7fcf9f]/15 text-[#7fcf9f]'
-                          : 'border-[var(--mvz-line)] bg-white/[0.04] text-white/90 backdrop-blur-md hover:border-[var(--mvz-gold)] hover:bg-[rgba(212,175,55,0.12)] hover:text-white'
+                          : 'border-[var(--mvz-line)] bg-[#141310] text-white/90 hover:border-[var(--mvz-gold)] hover:bg-[#1f1a0d] hover:text-white'
                       }`}
                     >
                       {isCopied ? <Check size={14} /> : <Copy size={13} />}
@@ -755,7 +756,7 @@ export function PromptsView({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 p-4"
             onClick={() => setActiveModalPrompt(null)}
           >
             <div

@@ -1,4 +1,5 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { SafeCatalogImage, compressImageFile } from '../imageMemory';
 import {
   Upload,
   Sparkles,
@@ -548,9 +549,33 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const catalogScrollRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [catalogPage, setCatalogPage] = useState(0);
   const [isMouseDown, setIsMouseDown] = useState(false);
   const [startX, setStartX] = useState(0);
   const [scrollLeftState, setScrollLeftState] = useState(0);
+
+  const clearScanTimers = () => {
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+    if (scanTimeoutRef.current) {
+      clearTimeout(scanTimeoutRef.current);
+      scanTimeoutRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearScanTimers();
+    };
+  }, []);
 
   const scrollCatalog = (direction: 'left' | 'right') => {
     if (catalogScrollRef.current) {
@@ -581,27 +606,47 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     catalogScrollRef.current.scrollLeft = scrollLeftState - walk;
   };
 
-  // Catálogo salvo na plataforma
+  // Catálogo salvo na plataforma (paginado em blocos de 12 para evitar pico de memória em mobile/Safari)
   const { products } = useProducts();
+  const CATALOG_PAGE_SIZE = 12;
+  const totalCatalogPages = Math.max(1, Math.ceil(products.length / CATALOG_PAGE_SIZE));
+  const safeCatalogPage = Math.min(catalogPage, totalCatalogPages - 1);
+  const paginatedCatalogProducts = useMemo(
+    () =>
+      products.slice(
+        safeCatalogPage * CATALOG_PAGE_SIZE,
+        safeCatalogPage * CATALOG_PAGE_SIZE + CATALOG_PAGE_SIZE
+      ),
+    [products, safeCatalogPage]
+  );
+
+  const processUploadedImage = async (file: File) => {
+    setUploadError(null);
+    try {
+      const compressed = await compressImageFile(file, 820, 0.84);
+      if (!mountedRef.current || !compressed) return;
+      setProductImage(compressed);
+      const cleanName = file.name
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[-_]/g, ' ')
+        .replace(/\b\w/g, (l) => l.toUpperCase());
+      setProductName(cleanName);
+      setClothingCategory(inferCategoryFromName(cleanName));
+    } catch (err) {
+      if (mountedRef.current) {
+        setUploadError(
+          err instanceof Error ? err.message : 'Não foi possível carregar essa imagem. Tente outra foto.'
+        );
+      }
+    }
+  };
 
   // Upload local de imagem da roupa
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setProductImage(reader.result);
-          // Sugerir nome da peça pelo arquivo
-          const cleanName = file.name
-            .replace(/\.[^/.]+$/, '')
-            .replace(/[-_]/g, ' ')
-            .replace(/\b\w/g, (l) => l.toUpperCase());
-          setProductName(cleanName);
-          setClothingCategory(inferCategoryFromName(cleanName));
-        }
-      };
-      reader.readAsDataURL(file);
+      void processUploadedImage(file);
     }
   };
 
@@ -609,19 +654,7 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
     if (file && file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setProductImage(reader.result);
-          const cleanName = file.name
-            .replace(/\.[^/.]+$/, '')
-            .replace(/[-_]/g, ' ')
-            .replace(/\b\w/g, (l) => l.toUpperCase());
-          setProductName(cleanName);
-          setClothingCategory(inferCategoryFromName(cleanName));
-        }
-      };
-      reader.readAsDataURL(file);
+      void processUploadedImage(file);
     }
   };
 
@@ -653,6 +686,7 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     const targetCat = overrideCat ?? clothingCategory;
     const targetImg = overrideImg ?? productImage;
 
+    clearScanTimers();
     setViewStep('analyzing');
     setScanProgress(0);
     setScanPhaseText('Dissecando modelagem, silhueta e corte da peça...');
@@ -663,6 +697,10 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     const totalDuration = 3800;
 
     const interval = setInterval(() => {
+      if (!mountedRef.current) {
+        clearScanTimers();
+        return;
+      }
       const elapsed = Date.now() - startTime;
       const progress = Math.min(100, Math.round((elapsed / totalDuration) * 100));
       setScanProgress(progress);
@@ -682,13 +720,15 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
       }
 
       if (elapsed >= totalDuration) {
-        clearInterval(interval);
-        setTimeout(() => {
+        clearScanTimers();
+        scanTimeoutRef.current = setTimeout(() => {
+          if (!mountedRef.current) return;
           setViewStep('results');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }, 200);
       }
     }, 50);
+    scanIntervalRef.current = interval;
   };
 
   // Gerador de Hooks Virais ultra-especializados com base no produto analisado (100% focado no nome da peça, ZERO menção a preço)
@@ -740,8 +780,8 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
           1. HEADER PRINCIPAL • PADRÃO OFICIAL (TURBO & HEADLINES)
       ──────────────────────────────────────────────────────────── */}
       <div className="relative mb-8 overflow-hidden rounded-[32px] border border-[var(--mvz-line)] bg-gradient-to-br from-[#0e0c08] via-[#080705] to-[#040404] p-6 shadow-[0_25px_60px_rgba(0,0,0,0.85)] md:p-8">
-        <div className="pointer-events-none absolute -top-24 -left-24 h-96 w-96 rounded-full bg-[var(--mvz-gold)]/10 blur-[90px]" />
-        <div className="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-[#f43f5e]/10 blur-[95px]" />
+        <div className="pointer-events-none absolute -top-24 -left-24 h-96 w-96 rounded-full bg-[radial-gradient(circle,rgba(212,175,55,0.12)_0%,transparent_70%)]" />
+        <div className="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-[radial-gradient(circle,rgba(244,63,94,0.10)_0%,transparent_70%)]" />
 
         <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl space-y-3">
@@ -763,11 +803,13 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
           </div>
 
           {/* Card Resumo da Peça Ativa */}
-          <div className="flex items-center gap-4 rounded-2xl border border-[var(--mvz-line-strong)] bg-[#0d0c0a]/90 p-4 backdrop-blur-md lg:w-80">
+          <div className="flex items-center gap-4 rounded-2xl border border-[var(--mvz-line-strong)] bg-[#0d0c0a] p-4 lg:w-80">
             <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-[var(--mvz-gold)]/50 bg-black shadow-[0_0_15px_rgba(212,175,55,0.3)]">
-              <img
+              <SafeCatalogImage
                 src={productImage}
                 alt={productName}
+                maxSide={240}
+                eager
                 className="h-full w-full object-cover"
               />
             </div>
@@ -834,15 +876,17 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                 >
                   {productImage ? (
                     <>
-                      <img
+                      <SafeCatalogImage
                         src={productImage}
                         alt="Foto da roupa para análise"
+                        maxSide={520}
+                        eager
                         className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/35 to-black/15 opacity-80 group-hover:opacity-60 transition" />
 
                       <div className="relative z-10 flex flex-col items-center gap-2 p-4 text-center">
-                        <span className="inline-flex items-center gap-2 rounded-full border border-black/50 bg-black/80 px-4 py-1.5 text-[11.5px] font-black text-white backdrop-blur-md shadow-lg">
+                        <span className="inline-flex items-center gap-2 rounded-full border border-black/50 bg-black/90 px-4 py-1.5 text-[11.5px] font-black text-white shadow-lg">
                           <Upload size={13} className="text-[var(--mvz-gold)]" />
                           Clique para Trocar a Foto
                         </span>
@@ -851,7 +895,7 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                         </span>
                       </div>
 
-                      <div className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-lg border border-[var(--mvz-gold)]/40 bg-black/85 px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)] backdrop-blur-md">
+                      <div className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-lg border border-[var(--mvz-gold)]/40 bg-black/90 px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
                         <ShieldCheck size={12} className="text-[#7fcf9f]" />
                         Pronto para Análise
                       </div>
@@ -990,8 +1034,39 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                   </div>
                 </div>
 
-                {/* Controles de Navegação Esquerda/Direita */}
-                <div className="flex items-center gap-2 self-end sm:self-center">
+                {/* Controles de Navegação Esquerda/Direita + Paginação */}
+                <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
+                  {totalCatalogPages > 1 && (
+                    <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/60 px-2 py-1 text-[11px] font-bold text-white/80">
+                      <button
+                        type="button"
+                        disabled={safeCatalogPage <= 0}
+                        onClick={() => {
+                          setCatalogPage((p) => Math.max(0, p - 1));
+                          catalogScrollRef.current?.scrollTo({ left: 0 });
+                        }}
+                        className="px-1.5 py-0.5 text-white/80 hover:text-[var(--mvz-gold)] disabled:opacity-30"
+                        title="Página anterior do catálogo"
+                      >
+                        Ant.
+                      </button>
+                      <span className="text-[var(--mvz-gold-light)]">
+                        {safeCatalogPage + 1}/{totalCatalogPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeCatalogPage >= totalCatalogPages - 1}
+                        onClick={() => {
+                          setCatalogPage((p) => Math.min(totalCatalogPages - 1, p + 1));
+                          catalogScrollRef.current?.scrollTo({ left: 0 });
+                        }}
+                        className="px-1.5 py-0.5 text-white/80 hover:text-[var(--mvz-gold)] disabled:opacity-30"
+                        title="Próxima página do catálogo"
+                      >
+                        Próx.
+                      </button>
+                    </div>
+                  )}
                   <button
                     onClick={() => scrollCatalog('left')}
                     className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/70 hover:border-[var(--mvz-gold)] hover:bg-[var(--mvz-gold)]/10 hover:text-white transition shadow-sm"
@@ -1008,6 +1083,11 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                   </button>
                 </div>
               </div>
+              {uploadError && (
+                <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-[12px] font-semibold text-red-200">
+                  {uploadError}
+                </div>
+              )}
 
               {/* Trilha do Carrossel com Scroll Horizontal e Drag com Mouse */}
               <div
@@ -1019,7 +1099,7 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                 className="flex items-stretch gap-3.5 overflow-x-auto pb-3 pt-1 scroll-smooth select-none cursor-grab active:cursor-grabbing"
                 style={{ scrollbarWidth: 'thin' }}
               >
-                {products.map((prod) => {
+                {paginatedCatalogProducts.map((prod) => {
                   const isSelected = productName === prod.name;
 
                   return (
@@ -1032,12 +1112,12 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
                           : 'border-white/10 bg-black/40 hover:bg-black/60'
                       }`}
                     >
-                      <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-black">
-                        <img
+                      <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-black pointer-events-none">
+                        <SafeCatalogImage
                           src={prod.image}
                           alt={prod.name}
+                          maxSide={320}
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          draggable={false}
                         />
                       </div>
                       <div className="mt-2.5">
@@ -1066,9 +1146,11 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
         <div className="flex min-h-[480px] flex-col items-center justify-center rounded-[32px] border border-[var(--mvz-gold)]/35 bg-gradient-to-b from-[#110e09] via-[#090806] to-[#040404] p-8 text-center shadow-[0_20px_60px_rgba(0,0,0,0.9)] animate-in fade-in">
           {/* Card com a Foto e Linha de Varredura Laser */}
           <div className="relative h-64 w-52 overflow-hidden rounded-2xl border-2 border-[var(--mvz-gold)]/60 bg-black shadow-[0_0_40px_rgba(212,175,55,0.35)]">
-            <img
+            <SafeCatalogImage
               src={productImage}
               alt={productName}
+              maxSide={420}
+              eager
               className="h-full w-full object-cover filter brightness-95"
             />
             {/* Linha de Scanner Laser */}

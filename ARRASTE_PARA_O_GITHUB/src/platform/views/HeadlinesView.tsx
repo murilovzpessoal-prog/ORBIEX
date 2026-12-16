@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Upload,
@@ -13,12 +13,16 @@ import {
   Plus,
   X,
   Trash2,
+  Search,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   useProducts,
   inferPieceType,
   type WinningProduct,
 } from '../productsStore';
+import { SafeCatalogImage, compressImageFile } from '../imageMemory';
 import { copyText as copyToClipboard } from '../clipboard';
 import { getGenMemory, addGenMemory, shuffle, pickOne, jitter } from '../aiGenerate';
 
@@ -894,7 +898,47 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
   const [localHeadlines, setLocalHeadlines] = useState<HeadlineItem[]>(() =>
     pickLocalHeadlines('Vestido Midi Canelado com Fenda Lateral', 'conjunto', [])
   );
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogPage, setCatalogPage] = useState(0);
+  const [extUploadError, setExtUploadError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moreIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const moreTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearScanTimers = () => {
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+    if (scanTimeoutRef.current) {
+      clearTimeout(scanTimeoutRef.current);
+      scanTimeoutRef.current = null;
+    }
+  };
+
+  const clearMoreTimers = () => {
+    if (moreIntervalRef.current) {
+      clearInterval(moreIntervalRef.current);
+      moreIntervalRef.current = null;
+    }
+    if (moreTimeoutRef.current) {
+      clearTimeout(moreTimeoutRef.current);
+      moreTimeoutRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current++;
+      clearScanTimers();
+      clearMoreTimers();
+    };
+  }, []);
 
   /**
    * Gera um lote novo SEMPRE: seed aleatório + lista "não repita" (memória por produto).
@@ -948,6 +992,33 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
 
   // Integração com a esteira de produtos
   const { products, addProduct, deleteProduct } = useProducts();
+
+  const PAGE_SIZE = 12;
+  const filteredCatalogProducts = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        String(p.category || '').toLowerCase().includes(q) ||
+        String(p.country || '').toLowerCase().includes(q)
+    );
+  }, [products, catalogSearch]);
+
+  const totalCatalogPages = Math.max(1, Math.ceil(filteredCatalogProducts.length / PAGE_SIZE));
+  const safeCatalogPage = Math.min(catalogPage, totalCatalogPages - 1);
+  const paginatedCatalogProducts = useMemo(
+    () =>
+      filteredCatalogProducts.slice(
+        safeCatalogPage * PAGE_SIZE,
+        safeCatalogPage * PAGE_SIZE + PAGE_SIZE
+      ),
+    [filteredCatalogProducts, safeCatalogPage]
+  );
+
+  useEffect(() => {
+    setCatalogPage(0);
+  }, [catalogSearch]);
   const [showAddExternalModal, setShowAddExternalModal] = useState(false);
 
   // Formulário de produto externo
@@ -1009,14 +1080,20 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     triggerAiGeneration(saved.name, extPieceType, saved.image);
   };
 
-  const handleExtImageUpload = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setExtImage(reader.result);
+  const handleExtImageUpload = async (file: File) => {
+    setExtUploadError(null);
+    try {
+      const compressed = await compressImageFile(file, 820, 0.84);
+      if (mountedRef.current && compressed) {
+        setExtImage(compressed);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      if (mountedRef.current) {
+        setExtUploadError(
+          err instanceof Error ? err.message : 'Não foi possível carregar essa imagem. Tente outra foto.'
+        );
+      }
+    }
   };
 
   // Simulação realista de análise neural profunda (~3.8s) + Chamada Real à API
@@ -1029,6 +1106,8 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const targetType = overrideType ?? pieceType;
     const targetImg = overrideImg ?? clothingImage;
 
+    clearScanTimers();
+    clearMoreTimers();
     setIsAnalyzing(true);
     setScanProgress(0);
     setScanPhaseText('Escaneando textura e silhueta da peça...');
@@ -1042,6 +1121,10 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const totalDuration = 3800; // 3.8s para transmitir análise autêntica
 
     const interval = setInterval(() => {
+      if (!mountedRef.current) {
+        clearScanTimers();
+        return;
+      }
       const elapsed = Date.now() - startTime;
       const progress = Math.min(aiDone ? 100 : 96, Math.round((elapsed / totalDuration) * 100));
       setScanProgress(progress);
@@ -1061,14 +1144,16 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
       }
 
       if (elapsed >= totalDuration && aiDone) {
-        clearInterval(interval);
-        setTimeout(() => {
+        clearScanTimers();
+        scanTimeoutRef.current = setTimeout(() => {
+          if (!mountedRef.current) return;
           setIsAnalyzing(false);
           setStep(3);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }, 200);
       }
     }, 50);
+    scanIntervalRef.current = interval;
   };
 
   // Headlines geradas dinamicamente com formato POV e personalizadas pela peça (100% orgânico, sem preço, sem venda, sem frete grátis)
@@ -1079,11 +1164,13 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     copyToClipboard(item.headline);
     setCopiedId(item.id);
     setTimeout(() => {
-      setCopiedId(null);
+      if (mountedRef.current) setCopiedId(null);
     }, 2000);
   };
 
   const handleGenerateMore = () => {
+    clearScanTimers();
+    clearMoreTimers();
     let aiDone = false;
     requestBackendHeadlines(clothingName, pieceType, clothingImage).finally(() => {
       aiDone = true;
@@ -1097,6 +1184,10 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const totalDuration = 2600; // 2.6s para experiência dinâmica e autêntica
 
     const interval = setInterval(() => {
+      if (!mountedRef.current) {
+        clearMoreTimers();
+        return;
+      }
       const elapsed = Date.now() - startTime;
       const progress = Math.min(aiDone ? 100 : 96, Math.round((elapsed / totalDuration) * 100));
       setScanProgress(progress);
@@ -1116,15 +1207,17 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
       }
 
       if (elapsed >= totalDuration && aiDone) {
-        clearInterval(interval);
+        clearMoreTimers();
         setSeed((s) => s + 1);
-        setTimeout(() => {
+        moreTimeoutRef.current = setTimeout(() => {
+          if (!mountedRef.current) return;
           setIsAnalyzing(false);
           setStep(3);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }, 120);
       }
     }, 45);
+    moreIntervalRef.current = interval;
   };
 
   const copyAll = () => {
@@ -1146,8 +1239,8 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
           1. HEADER PRINCIPAL • ENGENHARIA DE HEADLINES (PADRÃO TURBO)
       ──────────────────────────────────────────────────────────── */}
       <div className="relative mb-8 overflow-hidden rounded-[32px] border border-[var(--mvz-line)] bg-gradient-to-br from-[#0e0c08] via-[#080705] to-[#040404] p-6 shadow-[0_25px_60px_rgba(0,0,0,0.85)] md:p-8">
-        <div className="pointer-events-none absolute -top-24 -left-24 h-96 w-96 rounded-full bg-[var(--mvz-gold)]/10 blur-[90px]" />
-        <div className="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-[#f43f5e]/10 blur-[95px]" />
+        <div className="pointer-events-none absolute -top-24 -left-24 h-96 w-96 rounded-full bg-[radial-gradient(circle,rgba(212,175,55,0.12)_0%,transparent_70%)]" />
+        <div className="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-[radial-gradient(circle,rgba(244,63,94,0.10)_0%,transparent_70%)]" />
 
         <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl space-y-3">
@@ -1169,11 +1262,13 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
           </div>
 
           {/* Card Resumo da Peça Ativa (Padrão Fiel ao Turbo Seguidores) */}
-          <div className="flex items-center gap-4 rounded-2xl border border-[var(--mvz-line-strong)] bg-[#0d0c0a]/90 p-4 backdrop-blur-md lg:w-80">
+          <div className="flex items-center gap-4 rounded-2xl border border-[var(--mvz-line-strong)] bg-[#0d0c0a] p-4 lg:w-80">
             <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-[var(--mvz-gold)]/50 bg-black shadow-[0_0_15px_rgba(212,175,55,0.3)]">
-              <img
+              <SafeCatalogImage
                 src={clothingImage}
                 alt={clothingName}
+                maxSide={240}
+                eager
                 className="h-full w-full object-cover"
               />
             </div>
@@ -1220,11 +1315,67 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
 
               <button
                 onClick={() => setShowAddExternalModal(true)}
-                className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-[var(--mvz-gold)]/60 bg-[var(--mvz-gold)]/15 px-4 text-[12px] font-bold uppercase tracking-wider text-[var(--mvz-gold-light)] backdrop-blur-md transition hover:bg-[var(--mvz-gold)] hover:text-black shadow-[0_0_20px_rgba(212,175,55,0.2)]"
+                className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-[var(--mvz-gold)]/60 bg-[#1a1509] px-4 text-[12px] font-bold uppercase tracking-wider text-[var(--mvz-gold-light)] transition hover:bg-[var(--mvz-gold)] hover:text-black shadow-[0_0_20px_rgba(212,175,55,0.2)]"
               >
                 <Plus size={16} />
                 <span>Adicionar Produto de Fora</span>
               </button>
+            </div>
+
+            {/* Busca rápida + Paginação para carregamento leve em mobile/Safari */}
+            <div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d0c0a] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Buscar produto por nome, categoria ou país..."
+                  aria-label="Buscar produto no catálogo de headlines"
+                  className="mvz-input h-10 w-full pl-9 pr-8 text-[12.5px]"
+                />
+                {catalogSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCatalogSearch('')}
+                    aria-label="Limpar busca"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/50 hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] font-bold text-white/70 sm:justify-end">
+                <span data-headlines-catalog-count={filteredCatalogProducts.length}>
+                  {filteredCatalogProducts.length} {filteredCatalogProducts.length === 1 ? 'produto' : 'produtos'}
+                </span>
+                {totalCatalogPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage <= 0}
+                      onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/60 px-2.5 text-[11px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+                    >
+                      <ChevronLeft size={13} />
+                      Anterior
+                    </button>
+                    <span className="px-1.5 text-[11px] font-extrabold text-[var(--mvz-gold-light)]">
+                      {safeCatalogPage + 1} / {totalCatalogPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage >= totalCatalogPages - 1}
+                      onClick={() => setCatalogPage((p) => Math.min(totalCatalogPages - 1, p + 1))}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/60 px-2.5 text-[11px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+                    >
+                      Próxima
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Grid dos Produtos com Card de Subir Próprio Produto em 1º Lugar */}
@@ -1234,7 +1385,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                 onClick={() => setShowAddExternalModal(true)}
                 className="group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-[26px] border-2 border-dashed border-[var(--mvz-gold)]/45 bg-gradient-to-b from-[rgba(212,175,55,0.08)] via-[#0d0c0a] to-[#060605] p-6 shadow-[0_12px_35px_rgba(0,0,0,0.7)] transition-all duration-300 hover:-translate-y-2 hover:border-[var(--mvz-gold)] hover:shadow-[0_22px_55px_rgba(212,175,55,0.28)] min-h-[420px]"
               >
-                <div className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-[radial-gradient(circle,_rgba(212,175,55,0.22)_0%,_transparent_70%)] blur-2xl transition-opacity opacity-70 group-hover:opacity-100" />
+                <div className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-[radial-gradient(circle,_rgba(212,175,55,0.22)_0%,_transparent_70%)] transition-opacity opacity-70 group-hover:opacity-100" />
 
                 {/* Top Badge */}
                 <div className="flex items-center justify-between">
@@ -1242,7 +1393,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                     <Plus size={12} />
                     <span>Peça Personalizada</span>
                   </div>
-                  <span className="rounded-full border border-white/10 bg-black/60 px-2.5 py-0.5 text-[9.5px] font-semibold text-white/50 backdrop-blur-md">
+                  <span className="rounded-full border border-white/10 bg-black/85 px-2.5 py-0.5 text-[9.5px] font-semibold text-white/60">
                     Externo
                   </span>
                 </div>
@@ -1270,19 +1421,20 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                 </div>
               </div>
 
-              {/* DEMAIS CARDS: PRODUTOS VALIDADOS COM 1-CLIQUE */}
-              {products.map((prod) => (
+              {/* DEMAIS CARDS: PRODUTOS VALIDADOS COM 1-CLIQUE (PAGINADO PARA EVITAR TRAVAMENTO NO SAFARI/MOBILE) */}
+              {paginatedCatalogProducts.map((prod) => (
                 <div
                   key={prod.id}
+                  data-headline-product-card={prod.id}
                   onClick={() => handleSelectProductAndGenerate(prod)}
                   className="group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-[24px] border border-[var(--mvz-line)] bg-[#0d0c0a] shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-all duration-300 hover:-translate-y-2 hover:border-[var(--mvz-gold)] hover:shadow-[0_20px_45px_rgba(212,175,55,0.25)] min-h-[420px]"
                 >
                   {/* Foto do produto */}
                   <div className="relative aspect-[3/4] w-full overflow-hidden bg-black">
-                    <img
+                    <SafeCatalogImage
                       src={prod.image}
                       alt={prod.name}
-                      loading="lazy"
+                      maxSide={360}
                       className="h-full w-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-108"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#0d0c0a] via-transparent to-transparent opacity-90" />
@@ -1290,7 +1442,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                     {/* Tag customizada (apenas para produtos externos) */}
                     {prod.isCustom && (
                       <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
-                        <span className="rounded-full border border-[var(--mvz-gold)]/40 bg-[var(--mvz-gold)]/20 px-2.5 py-0.5 text-[9.5px] font-extrabold uppercase text-[var(--mvz-gold-light)] backdrop-blur-md">
+                        <span className="rounded-full border border-[var(--mvz-gold)]/45 bg-[#241c09]/95 px-2.5 py-0.5 text-[9.5px] font-extrabold uppercase text-[var(--mvz-gold-light)]">
                           Externo
                         </span>
                       </div>
@@ -1314,7 +1466,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
 
                     {/* Preço ou país/idioma flutuante no rodapé da imagem */}
                     <div className="absolute bottom-3 left-3 z-10">
-                      <span className="rounded-lg border border-white/10 bg-black/80 px-2.5 py-1 text-[12px] font-extrabold text-white backdrop-blur-md">
+                      <span className="rounded-lg border border-white/10 bg-black/90 px-2.5 py-1 text-[12px] font-extrabold text-white">
                         {prod.suggestedPrice && !prod.hidePrice
                           ? prod.suggestedPrice
                           : `${prod.country || 'Internacional'} • ${prod.language || 'Inglês'}`}
@@ -1349,6 +1501,38 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                 </div>
               ))}
             </div>
+
+            {totalCatalogPages > 1 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={safeCatalogPage <= 0}
+                  onClick={() => {
+                    setCatalogPage((p) => Math.max(0, p - 1));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#0d0c0a] px-3.5 text-[12px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+                >
+                  <ChevronLeft size={14} />
+                  Anterior
+                </button>
+                <span className="px-3 text-[12px] font-extrabold text-[var(--mvz-gold-light)]">
+                  Página {safeCatalogPage + 1} de {totalCatalogPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeCatalogPage >= totalCatalogPages - 1}
+                  onClick={() => {
+                    setCatalogPage((p) => Math.min(totalCatalogPages - 1, p + 1));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#0d0c0a] px-3.5 text-[12px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+                >
+                  Próxima
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
           </div>
       )}
 
@@ -1367,9 +1551,11 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
 
             {/* Thumbnail com Scanner Laser Vertical */}
             <div className="relative h-40 w-40 overflow-hidden rounded-3xl border-2 border-[var(--mvz-gold)] bg-black shadow-[0_0_50px_rgba(212,175,55,0.45)]">
-              <img
+              <SafeCatalogImage
                 src={clothingImage}
                 alt={clothingName}
+                maxSide={420}
+                eager
                 className="h-full w-full object-cover scale-105"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
@@ -1387,7 +1573,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
               />
 
               <div className="absolute bottom-2 inset-x-0 text-center">
-                <span className="rounded-full border border-[var(--mvz-gold)]/50 bg-black/80 px-2.5 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-[var(--mvz-gold-light)] backdrop-blur-md">
+                <span className="rounded-full border border-[var(--mvz-gold)]/50 bg-black/90 px-2.5 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-[var(--mvz-gold-light)]">
                   Escaneando Foto
                 </span>
               </div>
@@ -1449,9 +1635,11 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
               {/* Informações da Peça */}
               <div className="flex items-center gap-4 min-w-0">
                 <div className="relative h-16 w-16 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-2xl border border-[var(--mvz-gold)]/40 bg-black shadow-[0_0_20px_rgba(212,175,55,0.2)]">
-                  <img
+                  <SafeCatalogImage
                     src={clothingImage}
                     alt={clothingName}
+                    maxSide={240}
+                    eager
                     className="h-full w-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent" />
@@ -1560,7 +1748,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
         createPortal(
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
             <div
-              className="absolute inset-0 bg-black/85 backdrop-blur-md"
+              className="absolute inset-0 bg-black/85"
               onClick={() => setShowAddExternalModal(false)}
             />
             <div className="relative z-10 w-full max-w-lg rounded-[28px] border border-[var(--mvz-gold)]/40 bg-[#0d0c0a] p-6 shadow-[0_25px_80px_rgba(0,0,0,0.95)] sm:p-8 animate-in fade-in zoom-in-95 duration-200">
@@ -1663,7 +1851,8 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                         accept="image/*"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
-                          if (file) handleExtImageUpload(file);
+                          e.target.value = '';
+                          if (file) void handleExtImageUpload(file);
                         }}
                         className="hidden"
                       />
@@ -1672,6 +1861,9 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
                         {extImage.startsWith('data:') ? 'Foto do arquivo carregada com sucesso' : 'Clique para selecionar foto do computador'}
                       </span>
                     </div>
+                    {extUploadError && (
+                      <p className="text-[11px] font-semibold text-red-400">{extUploadError}</p>
+                    )}
 
                     {/* Ou Link da Imagem */}
                     <div className="flex items-center gap-2">
@@ -1687,9 +1879,11 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
 
                     {extImage && (
                       <div className="mt-2 flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.02] p-2">
-                        <img
+                        <SafeCatalogImage
                           src={extImage}
                           alt="Preview"
+                          maxSide={240}
+                          eager
                           className="h-12 w-12 rounded-lg object-cover"
                         />
                         <span className="text-xs text-[#7fcf9f] font-semibold">Prévia carregada com sucesso</span>

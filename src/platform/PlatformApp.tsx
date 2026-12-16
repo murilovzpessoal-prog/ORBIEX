@@ -37,6 +37,7 @@ import { AI_AUTH_REQUIRED_EVENT, clearAiSessionTokens, refreshAiSessionIfNeeded 
 import { emitVoiceTurn, getVoiceHistory, onVoiceOpenRequest, type VoiceTurn } from './voiceBus';
 import { prefetchProductsCatalog } from './productsStore';
 import { prefetchPromptsCatalog } from './promptsStore';
+import { ViewErrorBoundary } from './ViewErrorBoundary';
 
 const VIEW_LABEL: Partial<Record<ViewId, string>> = {
   home: 'Início',
@@ -422,39 +423,41 @@ export default function PlatformApp() {
 
         <main id="mvz-main" className="mvz-scroll flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1280px] p-4 md:p-6">
-            {view === 'home' && <HomeView go={navigate} />}
-            {view === 'members' && <MembersView onNavigate={navigate} />}
-            {view === 'agent' && <AgentView seed={seed} onSeedUsed={clearSeed} startNew={startNew} onStarted={clearStartNew} onNavigate={navigate} />}
-            {view === 'journey' && <JourneyView onUse={useInAgent} onNavigate={navigate} />}
-            {keepProductsAlive && (
-              <div className={view === 'products' ? 'contents' : 'hidden'}>
-                <WinningProductsView
-                  onUseInAgent={useInAgent}
-                  onNavigate={navigate}
-                  isActive={view === 'products'}
-                />
-              </div>
-            )}
-            {view === 'product' && <ProductScoreView onUseInAgent={useInAgent} />}
-            {view === 'store' && <StoreScoreView onUseInAgent={useInAgent} />}
-            {view === 'scanner' && <ScannerView onUseInAgent={useInAgent} />}
-            {keepPromptsAlive && (
-              <div className={view === 'prompts' ? 'contents' : 'hidden'}>
-                <PromptsView onUse={useInAgent} isActive={view === 'prompts'} />
-              </div>
-            )}
-            {view === 'prompt-gen' && <PromptGeneratorView onUseInAgent={useInAgent} onNavigate={navigate} />}
-            {view === 'antirestriction' && <AntiRestrictionView />}
-            {view === 'headlines' && <HeadlinesView onUse={useInAgent} />}
-            {view === 'hooks' && <HooksView onUse={useInAgent} />}
-            {view === 'motion' && <MotionExtractorView onUse={useInAgent} />}
-            {view === 'turbo' && <TurboView onUse={useInAgent} />}
-            {view === 'automations' && <AutomationsView />}
-            {view === 'credits' && <CreditsView />}
-            {view === 'community' && <CommunityView />}
-            {view === 'support' && <SupportChatView onNavigate={navigate} onUseInAgent={useInAgent} />}
-            {view === 'help' && <HelpView mode="help" />}
-            {view === 'adm' && isAdmin && <AdmView onNavigate={navigate} />}
+            <ViewErrorBoundary viewKey={view} onGoHome={() => navigate('home')}>
+              {view === 'home' && <HomeView go={navigate} />}
+              {view === 'members' && <MembersView onNavigate={navigate} />}
+              {view === 'agent' && <AgentView seed={seed} onSeedUsed={clearSeed} startNew={startNew} onStarted={clearStartNew} onNavigate={navigate} />}
+              {view === 'journey' && <JourneyView onUse={useInAgent} onNavigate={navigate} />}
+              {keepProductsAlive && (
+                <div className={view === 'products' ? 'contents' : 'hidden'}>
+                  <WinningProductsView
+                    onUseInAgent={useInAgent}
+                    onNavigate={navigate}
+                    isActive={view === 'products'}
+                  />
+                </div>
+              )}
+              {view === 'product' && <ProductScoreView onUseInAgent={useInAgent} />}
+              {view === 'store' && <StoreScoreView onUseInAgent={useInAgent} />}
+              {view === 'scanner' && <ScannerView onUseInAgent={useInAgent} />}
+              {keepPromptsAlive && (
+                <div className={view === 'prompts' ? 'contents' : 'hidden'}>
+                  <PromptsView onUse={useInAgent} isActive={view === 'prompts'} />
+                </div>
+              )}
+              {view === 'prompt-gen' && <PromptGeneratorView onUseInAgent={useInAgent} onNavigate={navigate} />}
+              {view === 'antirestriction' && <AntiRestrictionView />}
+              {view === 'headlines' && <HeadlinesView onUse={useInAgent} />}
+              {view === 'hooks' && <HooksView onUse={useInAgent} />}
+              {view === 'motion' && <MotionExtractorView onUse={useInAgent} />}
+              {view === 'turbo' && <TurboView onUse={useInAgent} />}
+              {view === 'automations' && <AutomationsView />}
+              {view === 'credits' && <CreditsView />}
+              {view === 'community' && <CommunityView />}
+              {view === 'support' && <SupportChatView onNavigate={navigate} onUseInAgent={useInAgent} />}
+              {view === 'help' && <HelpView mode="help" />}
+              {view === 'adm' && isAdmin && <AdmView onNavigate={navigate} />}
+            </ViewErrorBoundary>
           </div>
         </main>
       </div>

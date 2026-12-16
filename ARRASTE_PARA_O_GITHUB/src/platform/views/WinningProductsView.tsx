@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Package, ExternalLink, Sparkles, ArrowRight, X, Copy, Check, ShieldCheck, Plus, Trash2, Loader2, RefreshCw, Globe } from 'lucide-react';
+import { Package, ExternalLink, Sparkles, ArrowRight, X, Copy, Check, ShieldCheck, Plus, Trash2, Loader2, RefreshCw, Globe, ChevronLeft, ChevronRight } from 'lucide-react';
+import { SafeCatalogImage } from '../imageMemory';
 import { Pill } from '../ui';
 import type { ViewId } from '../data';
 import {
@@ -128,12 +129,24 @@ export function WinningProductsView({
     }
   }, [isActive, activeModal, showAddModal]);
 
-  const filtered = products.filter((p) => {
+  const filtered = useMemo(() => products.filter((p) => {
     const matchesCat = selectedCat === 'Todos' || p.category === selectedCat;
     const prodCountry = normalizeProductCountry(p.country);
     const matchesCountry = selectedCountry === 'Todos' || prodCountry === selectedCountry;
     return matchesCat && matchesCountry;
-  });
+  }), [products, selectedCat, selectedCountry]);
+
+  const PAGE_SIZE = 20;
+  const [catalogPage, setCatalogPage] = useState(0);
+  useEffect(() => {
+    setCatalogPage(0);
+  }, [selectedCat, selectedCountry]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(catalogPage, totalPages - 1);
+  const paginatedFiltered = useMemo(
+    () => filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE),
+    [filtered, safePage]
+  );
 
   const handleCopy = (text: string) => {
     copyToClipboard(text);
@@ -248,7 +261,7 @@ export function WinningProductsView({
       {/* ── Top Eyebrow & Headline ── */}
       <div className="mb-8 flex flex-col justify-between gap-4 md:flex-row md:items-end">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--mvz-line-strong)] bg-white/[0.03] px-3.5 py-1.5 backdrop-blur-md">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--mvz-line-strong)] bg-[#0f0e0b] px-3.5 py-1.5">
             <Package size={13} className="text-[var(--mvz-gold)]" />
             <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--mvz-gold-light)]">
               Arsenal de Vendas
@@ -267,7 +280,7 @@ export function WinningProductsView({
 
         <button
           onClick={() => setShowAddModal(true)}
-          className="flex h-11 items-center gap-2 rounded-xl border border-[var(--mvz-gold)]/50 bg-[var(--mvz-gold)]/10 px-4 py-2 text-[12.5px] font-bold text-[var(--mvz-gold-light)] backdrop-blur-md transition hover:bg-[var(--mvz-gold)]/20 hover:border-[var(--mvz-gold)]"
+          className="flex h-11 items-center gap-2 rounded-xl border border-[var(--mvz-gold)]/50 bg-[#1a1509] px-4 py-2 text-[12.5px] font-bold text-[var(--mvz-gold-light)] transition hover:bg-[var(--mvz-gold)]/20 hover:border-[var(--mvz-gold)]"
         >
           <Plus size={15} />
           <span>Cadastrar Produto Externo</span>
@@ -372,11 +385,42 @@ export function WinningProductsView({
           </button>
         </div>
       ) : (
+      <div className="space-y-5">
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0d0c0a] px-4 py-2.5 text-[12px] text-white/75">
+          <span>
+            Mostrando <strong className="text-white">{safePage * PAGE_SIZE + 1}–{Math.min(filtered.length, (safePage + 1) * PAGE_SIZE)}</strong> de <strong className="text-[var(--mvz-gold-light)]">{filtered.length}</strong> produtos
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 0}
+              onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/60 px-2.5 text-[11px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+            >
+              <ChevronLeft size={13} />
+              Anterior
+            </button>
+            <span className="px-1.5 text-[11px] font-extrabold text-[var(--mvz-gold-light)]">
+              {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setCatalogPage((p) => Math.min(totalPages - 1, p + 1))}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/60 px-2.5 text-[11px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+            >
+              Próxima
+              <ChevronRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
-        {filtered.map((prod, idx) => (
+        {paginatedFiltered.map((prod, idx) => (
           <div
             key={prod.id}
-            data-card-context={`Card ${idx + 1} · ${prod.name}`}
+            data-card-context={`Card ${safePage * PAGE_SIZE + idx + 1} · ${prod.name}`}
             style={{ contentVisibility: 'auto', containIntrinsicSize: '260px 390px' }}
             className="group flex flex-col"
           >
@@ -395,12 +439,11 @@ export function WinningProductsView({
               className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-[26px] border border-[var(--mvz-line)] bg-[#0d0c0a] shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-all duration-300 hover:-translate-y-1 hover:border-[var(--mvz-line-strong)] hover:shadow-[0_18px_40px_rgba(212,175,55,0.12)]"
             >
               {/* Product background image */}
-              <img
+              <SafeCatalogImage
                 src={prod.image}
                 alt={prod.name}
-                loading={idx < 8 ? 'eager' : 'lazy'}
-                decoding="async"
-                referrerPolicy="no-referrer"
+                maxSide={360}
+                eager={idx < 4}
                 className="h-full w-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-105"
               />
 
@@ -412,7 +455,7 @@ export function WinningProductsView({
                 <div className="absolute left-3.5 top-3.5 right-3.5 z-10 flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5">
                     {(prod.isCustom || prod.isGlobalAdmin) && (
-                      <span className="rounded-full border border-[var(--mvz-gold)]/45 bg-[var(--mvz-gold)]/20 px-2.5 py-0.5 text-[9.5px] font-extrabold uppercase text-[var(--mvz-gold-light)] backdrop-blur-md">
+                      <span className="rounded-full border border-[var(--mvz-gold)]/45 bg-[#241c09]/95 px-2.5 py-0.5 text-[9.5px] font-extrabold uppercase text-[var(--mvz-gold-light)]">
                         {prod.isGlobalAdmin ? 'Novo' : 'Externo'}
                       </span>
                     )}
@@ -432,7 +475,7 @@ export function WinningProductsView({
                           deleteProduct(prod.id);
                         }
                       }}
-                      className="flex items-center gap-1 rounded-full border border-red-500/40 bg-red-600/80 px-2.5 py-1 text-[10px] font-bold text-white shadow-md backdrop-blur-md transition hover:bg-red-500 cursor-pointer"
+                      className="flex items-center gap-1 rounded-full border border-red-500/40 bg-red-600/95 px-2.5 py-1 text-[10px] font-bold text-white shadow-md transition hover:bg-red-500 cursor-pointer"
                       title={isAdmin && !prod.isCustom ? 'Excluir produto para todos os usuários (ADM)' : 'Excluir produto externo'}
                     >
                       <Trash2 size={11} />
@@ -463,6 +506,38 @@ export function WinningProductsView({
           </div>
         ))}
       </div>
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          <button
+            type="button"
+            disabled={safePage <= 0}
+            onClick={() => {
+              setCatalogPage((p) => Math.max(0, p - 1));
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#0d0c0a] px-3.5 text-[12px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+          >
+            <ChevronLeft size={14} />
+            Anterior
+          </button>
+          <span className="px-3 text-[12px] font-extrabold text-[var(--mvz-gold-light)]">
+            Página {safePage + 1} de {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => {
+              setCatalogPage((p) => Math.min(totalPages - 1, p + 1));
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#0d0c0a] px-3.5 text-[12px] font-bold text-white transition hover:border-[var(--mvz-gold)] disabled:opacity-35"
+          >
+            Próxima
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      )}
+      </div>
       )}
 
       {/* ── Product Detail Modal (Renderizado no centro absoluto da tela via Portal) ── */}
@@ -470,7 +545,7 @@ export function WinningProductsView({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 p-4"
             onClick={() => setActiveModal(null)}
           >
             <div
@@ -488,10 +563,11 @@ export function WinningProductsView({
 
               {/* Modal header */}
               <div className="flex items-start gap-4">
-                <img
+                <SafeCatalogImage
                   src={activeModal.image}
                   alt={activeModal.name}
-                  referrerPolicy="no-referrer"
+                  maxSide={420}
+                  eager
                   className="h-24 w-20 shrink-0 rounded-xl object-cover border border-[var(--mvz-line)]"
                 />
                 <div className="min-w-0 flex-1">
@@ -689,7 +765,7 @@ export function WinningProductsView({
         createPortal(
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <div
-              className="absolute inset-0 bg-black/85 backdrop-blur-md"
+              className="absolute inset-0 bg-black/85"
               onClick={() => setShowAddModal(false)}
             />
             <div className="mvz-scroll relative z-10 max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-[26px] border border-[var(--mvz-gold)]/40 bg-[#0e0d0b] p-6 shadow-[0_20px_70px_rgba(0,0,0,0.95)] sm:p-8 animate-in fade-in zoom-in-95 duration-200">

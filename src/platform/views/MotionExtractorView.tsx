@@ -339,14 +339,25 @@ export function MotionExtractorView({ onUse }: { onUse?: (prompt: string) => voi
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoPlayerRef = useRef<HTMLVideoElement>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const doneTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const uploadedObjectUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
   // Preset original (sem variações) usado como base cinética de cada nova geração
   const basePresetRef = useRef<SampleVideoPreset>(SAMPLE_VIDEOS[0]);
   const runIdRef = useRef(0);
 
-  // Limpeza de timers ao desmontar componente
+  // Limpeza de timers e URLs temporárias ao desmontar componente
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      runIdRef.current++;
       if (timerRef.current) clearInterval(timerRef.current);
+      if (doneTimeoutRef.current) clearTimeout(doneTimeoutRef.current);
+      if (uploadedObjectUrlRef.current) {
+        URL.revokeObjectURL(uploadedObjectUrlRef.current);
+        uploadedObjectUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -374,7 +385,11 @@ export function MotionExtractorView({ onUse }: { onUse?: (prompt: string) => voi
       return;
     }
 
+    if (uploadedObjectUrlRef.current) {
+      URL.revokeObjectURL(uploadedObjectUrlRef.current);
+    }
     const objectUrl = URL.createObjectURL(file);
+    uploadedObjectUrlRef.current = objectUrl;
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1) + ' MB';
     setActiveVideoUrl(objectUrl);
     setActiveVideoName(file.name);
@@ -547,7 +562,9 @@ export function MotionExtractorView({ onUse }: { onUse?: (prompt: string) => voi
             finalPreset.timeline.map((t) => t.title).join(' | '),
           ]);
           setActivePreset(finalPreset);
-          setTimeout(() => {
+          if (doneTimeoutRef.current) clearTimeout(doneTimeoutRef.current);
+          doneTimeoutRef.current = setTimeout(() => {
+            if (!mountedRef.current || runId !== runIdRef.current) return;
             setStatus('results');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }, 180);

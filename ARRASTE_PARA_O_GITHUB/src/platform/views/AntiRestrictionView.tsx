@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Upload,
   ShieldCheck,
@@ -297,11 +297,41 @@ export function AntiRestrictionView() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scanRunRef = useRef(0);
+  const uploadedUrlRef = useRef<string | null>(null);
+  const scanIntervalRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scanRunRef.current++;
+      if (scanIntervalRef.current) {
+        window.clearInterval(scanIntervalRef.current);
+        scanIntervalRef.current = null;
+      }
+      if (uploadedUrlRef.current) {
+        URL.revokeObjectURL(uploadedUrlRef.current);
+        uploadedUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const runScan = async (file: File, existingUrl?: string) => {
     const myRun = ++scanRunRef.current;
-    const objectUrl = existingUrl || URL.createObjectURL(file);
-    if (!existingUrl) setVideoSrc(objectUrl);
+    if (scanIntervalRef.current) {
+      window.clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+    let objectUrl = existingUrl || '';
+    if (!existingUrl) {
+      if (uploadedUrlRef.current) {
+        URL.revokeObjectURL(uploadedUrlRef.current);
+      }
+      objectUrl = URL.createObjectURL(file);
+      uploadedUrlRef.current = objectUrl;
+      setVideoSrc(objectUrl);
+    }
     setCurrentFile(file);
     setFileName(file.name);
     setIsScanning(true);
@@ -318,12 +348,17 @@ export function AntiRestrictionView() {
 
     let stepIdx = 0;
     const interval = window.setInterval(() => {
+      if (!mountedRef.current || myRun !== scanRunRef.current) {
+        window.clearInterval(interval);
+        return;
+      }
       if (stepIdx < steps.length) {
         setScanProgress(steps[stepIdx].p);
         setScanStep(steps[stepIdx].step);
         stepIdx++;
       }
     }, 520);
+    scanIntervalRef.current = interval;
 
     const minDelay = new Promise((r) => setTimeout(r, 2200));
     const fallback = buildVariedFallback(file.name);
@@ -409,7 +444,8 @@ export function AntiRestrictionView() {
 
     const [aiRes] = await Promise.all([aiPromise, minDelay]);
     window.clearInterval(interval);
-    if (myRun !== scanRunRef.current) return;
+    if (scanIntervalRef.current === interval) scanIntervalRef.current = null;
+    if (!mountedRef.current || myRun !== scanRunRef.current) return;
 
     setScanProgress(100);
     setScanStep('Concluído');

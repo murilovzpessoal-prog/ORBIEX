@@ -565,6 +565,13 @@ const PHASE_LABEL: Record<Phase, string> = {
 const WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
 
+const INITIAL_NO_SPEECH_MS = 25_000;
+const IDLE_PAUSE_MS = 45_000;
+const PAUSED_MUTED_DISCONNECT_MS = 15_000;
+const HIDDEN_GRACE_MS = 6_000;
+const HIDDEN_EXTERNAL_IDLE_MS = 35_000;
+const MAX_SESSION_MS = 180_000;
+
 function buildSystemPrompt(
   userName: string | undefined,
   history: Turn[],
@@ -573,8 +580,8 @@ function buildSystemPrompt(
 ): string {
   const recent = history
     .filter((h) => h.text)
-    .slice(-4)
-    .map((h) => `${h.role === 'user' ? 'U' : 'IA'}: ${h.text.replace(/\s+/g, ' ').slice(0, 180)}`)
+    .slice(-3)
+    .map((h) => `${h.role === 'user' ? 'U' : 'IA'}: ${h.text.replace(/\s+/g, ' ').slice(0, 150)}`)
     .join('\n');
 
   const mobileNoExt = Boolean(opts?.isMobile && !opts?.hasExtension);
@@ -603,7 +610,8 @@ function buildSystemPrompt(
 VOZ E PERSONALIDADE (PADRÃO FIXO E IMUTÁVEL):
 - Voz Charon: masculina, grave, aveludada, calma, precisa, refinada e levemente formal${userName ? ` (chame ${userName} às vezes)` : ''}.
 - IDIOMA E SOTAQUE FIXOS: fale EXCLUSIVAMENTE em português do Brasil (pt-BR nativo, sotaque brasileiro neutro e constante) do início ao fim da conversa. NUNCA altere timbre, velocidade ou sotaque (jamais use sotaque de Portugal, espanhol ou americano, mesmo ao pronunciar "Flow", "POV", "Kling" ou "TikTok").
-- Responda em 1 frase curta e direta (3–10 palavras após ações). Sem markdown, listas, links ou emojis.
+- Responda em 1 frase curta e direta (máx. 20 palavras). Sem markdown, listas, links ou emojis.
+- ECONOMIA E RUÍDO: ignore barulho ambiente, TV ou conversas paralelas fora de contexto sem responder.
 
 ${execRules}
 - FILTROS BIBLIOTECA DE PROMPTS ("filtro POV", "aba POV", "filtro Cabide"): chame click_element_on_page(buttonText="Filtro POV", surface="orbiex") ou open_destination(target="filtro POV") — nunca pesquise no Google nem abra o Flow por causa de "POV".
@@ -707,6 +715,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const [agentCaption, setAgentCaption] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [sessionNeedsReauth, setSessionNeedsReauth] = useState(false);
+  const [isCreditSavePause, setIsCreditSavePause] = useState(false);
+  const [sessionClosingSoonSec, setSessionClosingSoonSec] = useState<number | null>(null);
   const [actionBanner, setActionBanner] = useState<ActionBannerState | null>(null);
   const lastVoiceTokenFetchedAtRef = useRef(0);
   const [aiFx] = useState<boolean>(() => {
@@ -745,6 +755,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const lastUserVoiceRef = useRef(0);
   const lastInteractionAtRef = useRef(0);
   const sessionStartedAtRef = useRef(0);
+  const hasSpokenOnceRef = useRef(false);
+  const mutedSinceRef = useRef(0);
+  const bgDisconnectTimerRef = useRef<number | null>(null);
   const streamNoiseFloorRef = useRef(0.012);
   const preRollFramesRef = useRef<ArrayBuffer[]>([]);
   const audioStreamOpenRef = useRef(false);
@@ -890,48 +903,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     }
     return false;
   }, []);
-
-  useEffect(() => {
-    const onVis = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAtRef.current = Date.now();
-        return;
-      }
-      lastSurfaceRef.current = 'orbiex';
-      pendingExternalRedirectRef.current = null;
-      if (returnNotifRef.current) {
-        try {
-          returnNotifRef.current.close();
-        } catch {
-          /* ignore */
-        }
-        returnNotifRef.current = null;
-      }
-      if (!openRef.current) return;
-      void ensureAudioAndMicAlive();
-      if (wsClosedInBackgroundRef.current && !pausedByCreditLimitRef.current) {
-        const hiddenElapsed = hiddenAtRef.current > 0 ? Date.now() - hiddenAtRef.current : 0;
-        wsClosedInBackgroundRef.current = false;
-        if (hiddenElapsed < 300_000) {
-          reconnectFromBackgroundRef.current?.();
-        }
-      }
-    };
-    const onResumeGesture = () => {
-      if (!openRef.current) return;
-      void ensureAudioAndMicAlive();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('focus', onResumeGesture);
-    window.addEventListener('pageshow', onResumeGesture);
-    window.addEventListener('pointerdown', onResumeGesture, { capture: true, passive: true });
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('focus', onResumeGesture);
-      window.removeEventListener('pageshow', onResumeGesture);
-      window.removeEventListener('pointerdown', onResumeGesture, true);
-    };
-  }, [ensureAudioAndMicAlive]);
 
   /** Painel compacto: a voz continua ativa enquanto o usuário vê/navega na Orbiex */
   const [compact, setCompact] = useState(false);
@@ -1086,6 +1057,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
     sessionStartedAtRef.current = 0;
+    hasSpokenOnceRef.current = false;
+    mutedSinceRef.current = 0;
+    if (bgDisconnectTimerRef.current !== null) {
+      window.clearTimeout(bgDisconnectTimerRef.current);
+      bgDisconnectTimerRef.current = null;
+    }
     workletRef.current?.disconnect();
     workletRef.current = null;
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1100,6 +1077,107 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     fxWetRef.current = null;
   }, [flushPlayback]);
 
+  useEffect(() => {
+    const clearBgTimer = () => {
+      if (bgDisconnectTimerRef.current !== null) {
+        window.clearTimeout(bgDisconnectTimerRef.current);
+        bgDisconnectTimerRef.current = null;
+      }
+    };
+    const pauseForCreditSafety = (msg: string) => {
+      if (!openRef.current) return;
+      pausedByCreditLimitRef.current = true;
+      wsClosedInBackgroundRef.current = false;
+      mutedRef.current = true;
+      commitTurn();
+      teardown();
+      setIsCreditSavePause(true);
+      setSessionClosingSoonSec(null);
+      setErrorMsg(msg);
+      go('error');
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        clearBgTimer();
+        if (!openRef.current || phaseRef.current === 'error') return;
+        const allowExternalBg =
+          isCopilotInstalled() &&
+          (lastSurfaceRef.current === 'external' || Boolean(pendingExternalRedirectRef.current));
+        if (!allowExternalBg) {
+          if (audioStreamOpenRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+            audioStreamOpenRef.current = false;
+            try {
+              wsRef.current.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+            } catch {
+              /* noop */
+            }
+          }
+          bgDisconnectTimerRef.current = window.setTimeout(() => {
+            bgDisconnectTimerRef.current = null;
+            if (document.visibilityState === 'hidden' && openRef.current && phaseRef.current !== 'error') {
+              pauseForCreditSafety(
+                'Modo Voz pausado porque você saiu da aba para evitar consumo de créditos. Toque na esfera para retomar.'
+              );
+            }
+          }, HIDDEN_GRACE_MS);
+        }
+        return;
+      }
+      clearBgTimer();
+      lastSurfaceRef.current = 'orbiex';
+      pendingExternalRedirectRef.current = null;
+      if (returnNotifRef.current) {
+        try {
+          returnNotifRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        returnNotifRef.current = null;
+      }
+      if (!openRef.current) return;
+      void ensureAudioAndMicAlive();
+      if (wsClosedInBackgroundRef.current && !pausedByCreditLimitRef.current) {
+        const hiddenElapsed = hiddenAtRef.current > 0 ? Date.now() - hiddenAtRef.current : 0;
+        wsClosedInBackgroundRef.current = false;
+        if (hiddenElapsed < HIDDEN_EXTERNAL_IDLE_MS) {
+          reconnectFromBackgroundRef.current?.();
+        }
+      }
+    };
+    const onResumeGesture = () => {
+      if (!openRef.current) return;
+      if (phaseRef.current !== 'error') {
+        lastInteractionAtRef.current = performance.now();
+      }
+      void ensureAudioAndMicAlive();
+    };
+    const onPageExit = () => {
+      if (!openRef.current) return;
+      clearBgTimer();
+      try {
+        teardown();
+      } catch {
+        /* ignore */
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onResumeGesture);
+    window.addEventListener('pageshow', onResumeGesture);
+    window.addEventListener('pagehide', onPageExit);
+    window.addEventListener('beforeunload', onPageExit);
+    window.addEventListener('pointerdown', onResumeGesture, { capture: true, passive: true });
+    return () => {
+      clearBgTimer();
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onResumeGesture);
+      window.removeEventListener('pageshow', onResumeGesture);
+      window.removeEventListener('pagehide', onPageExit);
+      window.removeEventListener('beforeunload', onPageExit);
+      window.removeEventListener('pointerdown', onResumeGesture, true);
+    };
+  }, [commitTurn, ensureAudioAndMicAlive, go, teardown]);
+
   /* ───── conectar à Live API ───── */
   const connect = useCallback(async () => {
     const mySession = ++sessionRef.current;
@@ -1107,6 +1185,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setUserCaption('');
     setAgentCaption('');
     setSessionNeedsReauth(false);
+    setIsCreditSavePause(false);
+    setSessionClosingSoonSec(null);
     userTextRef.current = '';
     lastHeardUtteranceRef.current = '';
     agentTextRef.current = '';
@@ -1119,6 +1199,8 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     preRollFramesRef.current = [];
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
+    hasSpokenOnceRef.current = false;
+    mutedSinceRef.current = 0;
     streamNoiseFloorRef.current = mobile ? 0.005 : 0.012;
     lastInteractionAtRef.current = performance.now();
     sessionStartedAtRef.current = 0;
@@ -1241,13 +1323,18 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN || mutedRef.current) return;
+        const allowBgStream =
+          isCopilotInstalled() &&
+          (lastSurfaceRef.current === 'external' || Boolean(pendingExternalRedirectRef.current));
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !allowBgStream) {
+          return;
+        }
 
         const now = performance.now();
         const frameRms = computePcm16Rms(ev.data);
         const gateRes = speechGateRef.current.onMicFrame(frameRms, now);
         if (gateRes.speechDetected) {
           lastUserVoiceRef.current = now;
-          lastInteractionAtRef.current = now;
           if (gateRes.shouldInterruptPlayback) {
             flushPlayback();
             if (agentTextRef.current) commitTurn();
@@ -1267,7 +1354,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
         }
 
-        // Atualiza ruído ambiente e só envia frames quando há voz real (sensibilidade calibrada p/ celular e desktop)
+        // Atualiza ruído ambiente e só envia frames quando há voz real (cortando desperdício com ruído de fundo)
         const floorMin = mobile ? 0.003 : 0.006;
         const floorMax = mobile ? 0.022 : 0.032;
         if (!audioStreamOpenRef.current && frameRms < streamNoiseFloorRef.current * 1.5) {
@@ -1277,15 +1364,14 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           );
         }
         const voiceSendThreshold = mobile
-          ? Math.max(0.0055, streamNoiseFloorRef.current * 1.65)
-          : Math.max(0.015, streamNoiseFloorRef.current * 2.0);
+          ? Math.max(0.0085, streamNoiseFloorRef.current * 1.9)
+          : Math.max(0.018, streamNoiseFloorRef.current * 2.2);
         const isAudibleFrame = frameRms >= voiceSendThreshold || gateRes.speechDetected;
-        const hangoverMs = mobile ? 2100 : 1400;
-        const maxPreRoll = mobile ? 18 : 10;
+        const hangoverMs = mobile ? 1100 : 800;
+        const maxPreRoll = mobile ? 8 : 6;
 
         if (isAudibleFrame) {
           lastVoiceSentAtRef.current = now;
-          lastInteractionAtRef.current = now;
           if (!audioStreamOpenRef.current && preRollFramesRef.current.length) {
             for (const preBuf of preRollFramesRef.current) {
               ws.send(
@@ -1471,6 +1557,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
             // Execução em tempo real de comandos de voz — na própria Orbiex OU no site externo (extensão)
             if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+              hasSpokenOnceRef.current = true;
               lastInteractionAtRef.current = performance.now();
               speechGateRef.current.onNewToolTurn();
             let extChecked: boolean | null = null;
@@ -2578,7 +2665,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
           const sc = msg.serverContent;
           if (!sc) return;
-          lastInteractionAtRef.current = performance.now();
 
           if (sc.interrupted) {
             // usuário falou por cima: corta a fala na hora e reseta a fila
@@ -2591,6 +2677,10 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
           if (sc.inputTranscription?.text) {
             const nowTs = performance.now();
+            if (/[a-zA-ZÀ-ÿ0-9]{2}/.test(sc.inputTranscription.text)) {
+              hasSpokenOnceRef.current = true;
+              lastInteractionAtRef.current = nowTs;
+            }
             const trGate = speechGateRef.current.onServerInputTranscription(nowTs);
             if (trGate.shouldInterruptPlayback) {
               flushPlayback();
@@ -2726,34 +2816,69 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     if (wet && ctx) wet.gain.setTargetAtTime(aiFx ? 1 : 0, ctx.currentTime, 0.05);
   }, [aiFx]);
 
-  /* Desconexão automática apenas por inatividade prolongada (5 min) ou sessão contínua (15 min) */
+  /* Desconexão automática anti-desperdício: silêncio, aba oculta, microfone mutado ou limite contínuo de sessão */
   useEffect(() => {
     if (!open) return;
     const t = window.setInterval(() => {
       if (!openRef.current || !wsRef.current) return;
       const p = phaseRef.current;
-      if (p === 'connecting' || p === 'error' || p === 'speaking') return;
+      if (p === 'connecting' || p === 'error') return;
+
       const now = performance.now();
       const idleMs = lastInteractionAtRef.current > 0 ? now - lastInteractionAtRef.current : 0;
       const sessionMs = sessionStartedAtRef.current > 0 ? now - sessionStartedAtRef.current : 0;
-      if (idleMs >= 300_000) {
+      const pausedMs = p === 'paused' && mutedSinceRef.current > 0 ? now - mutedSinceRef.current : 0;
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+      const stopSessionForSavings = (msg: string) => {
         pausedByCreditLimitRef.current = true;
+        wsClosedInBackgroundRef.current = false;
+        mutedRef.current = true;
         commitTurn();
         teardown();
-        setErrorMsg(
-          'Modo Voz pausado após 5 minutos sem interação. Toque na esfera para continuar.'
-        );
+        setIsCreditSavePause(true);
+        setSessionClosingSoonSec(null);
+        setErrorMsg(msg);
         go('error');
-      } else if (sessionMs >= 900_000) {
-        pausedByCreditLimitRef.current = true;
-        commitTurn();
-        teardown();
-        setErrorMsg(
-          'Sessão renovada após 15 minutos contínuos. Toque na esfera para continuar.'
+      };
+
+      if (pausedMs >= PAUSED_MUTED_DISCONNECT_MS) {
+        stopSessionForSavings(
+          'Conexão encerrada após 15s com o microfone pausado para economizar créditos. Toque na esfera para continuar.'
         );
-        go('error');
+        return;
       }
-    }, 5000);
+
+      if (isHidden && idleMs >= HIDDEN_EXTERNAL_IDLE_MS) {
+        stopSessionForSavings(
+          'Modo Voz pausado após 35s em segundo plano para evitar desperdício de créditos. Toque na esfera para retomar.'
+        );
+        return;
+      }
+
+      // Não corta enquanto a IA está concluindo a frase atual (exceto limite absoluto +15s)
+      if (p === 'speaking' && sessionMs < MAX_SESSION_MS + 15_000) {
+        return;
+      }
+
+      if (!hasSpokenOnceRef.current && sessionMs >= INITIAL_NO_SPEECH_MS) {
+        stopSessionForSavings(
+          'Modo Voz pausado após 25s sem fala para proteger seus créditos. Toque na esfera para começar.'
+        );
+      } else if (idleMs >= IDLE_PAUSE_MS) {
+        stopSessionForSavings(
+          'Modo Voz pausado automaticamente após 45s de inatividade para evitar gasto de créditos. Toque na esfera para continuar.'
+        );
+      } else if (sessionMs >= MAX_SESSION_MS) {
+        stopSessionForSavings(
+          'Sessão pausada após 3 minutos contínuos para proteger seus créditos. Toque na esfera para continuar.'
+        );
+      } else if (sessionMs >= MAX_SESSION_MS - 15_000) {
+        setSessionClosingSoonSec(Math.max(1, Math.ceil((MAX_SESSION_MS - sessionMs) / 1000)));
+      } else {
+        setSessionClosingSoonSec(null);
+      }
+    }, 2000);
     return () => window.clearInterval(t);
   }, [open, commitTurn, teardown, go]);
 
@@ -2907,6 +3032,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       go('listening');
     } else if (p === 'paused') {
       mutedRef.current = false;
+      mutedSinceRef.current = 0;
       go('listening');
     }
   };
@@ -2916,10 +3042,12 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     lastInteractionAtRef.current = performance.now();
     if (mutedRef.current) {
       mutedRef.current = false;
+      mutedSinceRef.current = 0;
       void ensureAudioAndMicAlive();
       go(sourcesRef.current.size ? 'speaking' : 'listening');
     } else {
       mutedRef.current = true;
+      mutedSinceRef.current = performance.now();
       preRollFramesRef.current = [];
       if (audioStreamOpenRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
         audioStreamOpenRef.current = false;
@@ -2942,13 +3070,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     waitingSilence
       ? 'Executado — aguardando 3s de silêncio para responder (pode continuar falando)...'
       : phase === 'listening'
-      ? 'Fale naturalmente. Respondo após 3s de silêncio para nunca cortar sua voz.'
+      ? 'Proteção ativa: pausa automática em 45s de silêncio ou ao sair da aba.'
       : phase === 'speaking'
       ? 'Fale por cima ou toque na esfera para interromper.'
       : phase === 'thinking'
       ? 'Executando...'
       : phase === 'paused'
-      ? 'Toque no microfone para continuar.'
+      ? 'Microfone pausado (desconecta em 15s se não retomar).'
       : phase === 'connecting'
       ? 'Conectando ao núcleo de voz Orbiex...'
       : '';
@@ -3383,7 +3511,9 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         <div className="mt-4 sm:mt-6 min-h-[92px] w-full max-w-xl text-center">
           {phase === 'error' ? (
             <div className="flex flex-col items-center gap-3">
-              <p className="text-[14px] leading-relaxed text-rose-300/90">{errorMsg}</p>
+              <p className={`text-[14px] leading-relaxed ${isCreditSavePause ? 'text-[var(--mvz-gold-light)]' : 'text-rose-300/90'}`}>
+                {errorMsg}
+              </p>
               {sessionNeedsReauth && (
                 <button
                   type="button"
@@ -3404,7 +3534,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           ) : phase === 'listening' ? (
             <p className="text-[16px] sm:text-[17px] text-white/70">{userName ? `Olá, ${userName}. ` : 'Olá. '}Pode falar, estou ouvindo.</p>
           ) : null}
-          <p className="mt-2.5 text-[11px] text-white/35">{hint}</p>
+          {sessionClosingSoonSec !== null && phase !== 'error' ? (
+            <p className="mt-2.5 text-[11.5px] font-bold text-amber-300">
+              Pausa automática de economia em {sessionClosingSoonSec}s (toque na esfera se precisar retomar)
+            </p>
+          ) : (
+            <p className="mt-2.5 text-[11px] text-white/35">{hint}</p>
+          )}
 
           {actionBanner && (
             <div className="mt-3.5 flex justify-center">

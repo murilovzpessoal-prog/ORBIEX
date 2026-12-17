@@ -226,6 +226,19 @@ export function AgentView({ seed, onSeedUsed, startNew, onStarted }: Props) {
 
   const handleAddFiles = useCallback((fileList: FileList | File[]) => {
     Array.from(fileList).forEach((file) => {
+      if (file.type.startsWith('image/')) {
+        void import('../imageMemory')
+          .then(({ compressImageFile }) => compressImageFile(file, 820, 0.82))
+          .then((dataUrl) => {
+            if (dataUrl) {
+              setFiles((prev) => [...prev, { name: file.name, type: 'image/jpeg', dataUrl }]);
+            }
+          })
+          .catch(() => {
+            /* ignore oversized/invalid file */
+          });
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = (e.target?.result as string) || '';

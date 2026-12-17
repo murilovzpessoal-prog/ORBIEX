@@ -389,9 +389,17 @@ module.exports = async function handler(req, res) {
 
       const linkIntel = targetUrl ? await inspectTargetUrl(targetUrl) : null;
       const avoidList = (Array.isArray(avoid) ? avoid : [])
-        .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 160))
+        .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 140))
         .filter(Boolean)
-        .slice(-12);
+        .slice(-10);
+      const deepCacheKey =
+        avoidList.length === 0
+          ? makeCacheKey('deep_audit', { targetUrl, task: String(task).slice(0, 200), input })
+          : null;
+      if (deepCacheKey) {
+        const cachedAudit = getCachedAiResponse(deepCacheKey);
+        if (cachedAudit) return res.status(200).json(cachedAudit);
+      }
 
       const promptText = `${String(task).slice(0, 1600)}
 
@@ -417,19 +425,21 @@ ${String(format).slice(0, 1400)}`;
           temperature: 0.65,
           topP: 0.92,
           responseMimeType: 'application/json',
-          maxOutputTokens: 1800,
+          maxOutputTokens: 1500,
           thinkingConfig: { thinkingLevel: 'minimal' },
         },
         timeoutMs: 22000,
         label: 'deep_audit',
       });
       if (result) {
-        return res.status(200).json({
+        const payload = {
           success: true,
           data: result.data,
           linkIntel,
           provider: `forensic-${result.model}`,
-        });
+        };
+        if (deepCacheKey) setCachedAiResponse(deepCacheKey, payload, 300_000);
+        return res.status(200).json(payload);
       }
 
       return res.status(200).json({ success: false, linkIntel, fallback: true });
@@ -512,7 +522,7 @@ Retorne APENAS JSON: {"uid": number | null, "xPct": number, "yPct": number, "sub
           data: visionResult.data,
           provider: `vision-${visionResult.model}`,
         };
-        setCachedAiResponse(visionCacheKey, payload, 25_000);
+        setCachedAiResponse(visionCacheKey, payload, 60_000);
         return res.status(200).json(payload);
       }
       return res.status(200).json({ success: false, fallback: true });
@@ -524,9 +534,9 @@ Retorne APENAS JSON: {"uid": number | null, "xPct": number, "yPct": number, "sub
     const variation = Math.floor(Math.random() * 1e6);
     const angles = pick(CREATIVE_ANGLES, 2);
     const avoidList = (Array.isArray(avoid) ? avoid : [])
-      .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 160))
+      .map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 140))
       .filter(Boolean)
-      .slice(-15);
+      .slice(-10);
 
     const userText = `TAREFA: ${String(task).slice(0, 1200)}
 
@@ -554,7 +564,7 @@ ${String(format).slice(0, 1200)}`;
         temperature: 0.95,
         topP: 0.95,
         responseMimeType: 'application/json',
-        maxOutputTokens: 1400,
+        maxOutputTokens: 1100,
         thinkingConfig: { thinkingLevel: 'minimal' },
       },
       timeoutMs: 22000,

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
-import { SafeCatalogImage, compressImageFile } from '../imageMemory';
+import { SafeCatalogImage, compressImageFile, compactInlineImage } from '../imageMemory';
 import {
   Upload,
   Sparkles,
@@ -498,11 +498,12 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     [productName, generationSeed]
   );
 
-  const requestBackendHooks = (
+  const requestBackendHooks = async (
     nameTarget: string,
     catTarget: ClothingCategory,
     imgTarget: string,
-    _seedTarget?: number
+    _seedTarget?: number,
+    includeImage = true
   ) => {
     const memKey = hooksMemoryKey(nameTarget);
     const avoid = getGenMemory(memKey);
@@ -511,40 +512,40 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
 
     setIsRegenerating(true);
 
-    import('../authSession')
-      .then(({ fetchAiEndpoint }) =>
-        fetchAiEndpoint('/api/generate-prompt', {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: 'hooks',
-            productName: nameTarget,
-            clothingCategory: catTarget,
-            seed: randomSeed,
-            avoid,
-            imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
-          }),
-        })
-      )
-      .then(async (res) => {
-        if (!res.ok) {
-          addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
-          return;
-        }
-        const json = await res.json();
-        const normalized = normalizeAiHooks(json?.hooks, localBatch, String(randomSeed));
-        if (normalized) {
-          setAiHooks(normalized);
-          addGenMemory(memKey, normalized.map((h) => h.spokenHook));
-        } else {
-          addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
-        }
-      })
-      .catch(() => {
-        addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
-      })
-      .finally(() => {
-        setIsRegenerating(false);
+    try {
+      const compactImg =
+        includeImage && imgTarget?.startsWith('data:image/')
+          ? await compactInlineImage(imgTarget, 480, 0.78)
+          : undefined;
+      const { fetchAiEndpoint } = await import('../authSession');
+      const res = await fetchAiEndpoint('/api/generate-prompt', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'hooks',
+          productName: nameTarget,
+          clothingCategory: catTarget,
+          seed: randomSeed,
+          avoid,
+          imageDataUrl: compactImg,
+        }),
       });
+      if (!res.ok) {
+        addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
+        return;
+      }
+      const json = await res.json();
+      const normalized = normalizeAiHooks(json?.hooks, localBatch, String(randomSeed));
+      if (normalized) {
+        setAiHooks(normalized);
+        addGenMemory(memKey, normalized.map((h) => h.spokenHook));
+      } else {
+        addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
+      }
+    } catch {
+      addGenMemory(memKey, localBatch.map((h) => h.spokenHook));
+    } finally {
+      if (mountedRef.current) setIsRegenerating(false);
+    }
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -771,7 +772,7 @@ export function HooksView({ onUse: _onUse }: { onUse?: (text: string) => void })
     const nextSeed = generationSeed + 1;
     setGenerationSeed(nextSeed);
     setAiHooks(null);
-    requestBackendHooks(productName, clothingCategory, productImage, nextSeed);
+    requestBackendHooks(productName, clothingCategory, productImage, nextSeed, false);
   };
 
   return (

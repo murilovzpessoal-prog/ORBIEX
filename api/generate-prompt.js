@@ -95,9 +95,9 @@ const VARIATION_ANGLES = [
 function variationBlock(avoid) {
   const a = [...VARIATION_ANGLES].sort(() => Math.random() - 0.5).slice(0, 2);
   const list = (Array.isArray(avoid) ? avoid : [])
-    .map((s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 160))
+    .map((s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 140))
     .filter(Boolean)
-    .slice(-18);
+    .slice(-10);
   return (
     `\n\nVARIAÇÃO #${Math.floor(Math.random() * 1e6)} (${a.join(' + ')}). Gere conteúdo 100% inédito.` +
     (list.length ? `\nNÃO REPITA:\n- ${list.join('\n- ')}` : '')
@@ -128,7 +128,7 @@ async function callGeminiJSON(systemPrompt, userTextRaw, geminiKey, imageDataUrl
             temperature: 0.95,
             responseMimeType: 'application/json',
             thinkingConfig: { thinkingLevel: 'minimal' },
-            maxOutputTokens: 1200,
+            maxOutputTokens: 1000,
           },
         }),
       });
@@ -465,7 +465,7 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
               generationConfig: {
                 temperature: 0.85,
                 thinkingConfig: { thinkingLevel: 'minimal' },
-                maxOutputTokens: 1100,
+                maxOutputTokens: 950,
               },
             }),
           });
@@ -476,7 +476,7 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
             if (reply) {
               reply = reply.replace(/```(kling|flow|midjourney|flux|negative):/gi, '```$1');
               const payload = { success: true, reply, provider: `gemini-${model}` };
-              if (promptCacheKey) setCachedAiResponse(promptCacheKey, payload, 120_000);
+              if (promptCacheKey) setCachedAiResponse(promptCacheKey, payload, 600_000);
               return res.status(200).json(payload);
             }
           } else {
@@ -510,7 +510,7 @@ Gere o prompt técnico em inglês, a timeline de 3 estágios e os detalhes de c�
             model: 'llama-3.3-70b-versatile',
             messages: groqMessages,
             temperature: 0.85,
-            max_tokens: 2000,
+            max_tokens: 1100,
           }),
         });
 

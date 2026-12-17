@@ -21,8 +21,8 @@ module.exports = async function handler(req, res) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         uses: 1,
-        expireTime: new Date(now + 8 * 60 * 1000).toISOString(),
-        newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
+        expireTime: new Date(now + 4 * 60 * 1000).toISOString(),
+        newSessionExpireTime: new Date(now + 30 * 1000).toISOString(),
       }),
     });
 

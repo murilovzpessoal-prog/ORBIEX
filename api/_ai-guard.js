@@ -279,7 +279,7 @@ async function consumeAiQuota(session, kind = 'chat') {
       if (firstKey) lastVoiceIssuedMap.delete(firstKey);
     }
   } else {
-    const burstLimit = isAdmin ? 60 : 35;
+    const burstLimit = isAdmin ? 45 : 25;
     if (!checkBurstWindow(`text:${email}`, burstLimit, 60_000)) {
       return {
         ok: false,
@@ -315,7 +315,7 @@ async function guardAiRequest(req, res, opts = {}) {
   }
 
   const ip = getClientIp(req);
-  if (!checkBurstWindow(`ip:${ip}`, 180, 60_000)) {
+  if (!checkBurstWindow(`ip:${ip}`, 120, 60_000)) {
     res.status(429).json({ success: false, error: 'Muitas requisições vindas desta rede. Aguarde 1 minuto.' });
     return { ok: false, handled: true };
   }
@@ -345,7 +345,7 @@ async function guardAiRequest(req, res, opts = {}) {
   };
 }
 
-function trimHistoryMessages(messages, maxTurns = 6, maxMsgChars = 1400, maxTotalChars = 6000) {
+function trimHistoryMessages(messages, maxTurns = 5, maxMsgChars = 1100, maxTotalChars = 4200) {
   if (!Array.isArray(messages)) return [];
   const recent = messages.slice(-maxTurns);
   const out = [];
@@ -365,7 +365,7 @@ function trimHistoryMessages(messages, maxTurns = 6, maxMsgChars = 1400, maxTota
   return out;
 }
 
-function sanitizeBase64ImageDataUrl(dataUrl, maxChars = 1_200_000) {
+function sanitizeBase64ImageDataUrl(dataUrl, maxChars = 650_000) {
   if (typeof dataUrl !== 'string' || !dataUrl.includes('base64,')) return null;
   if (dataUrl.length > maxChars) return null;
   const [header, data] = dataUrl.split(';base64,');

@@ -181,7 +181,7 @@ module.exports = async function handler(req, res) {
       ? SUPPORT_SYSTEM_PROMPT + (supportStyle === 'expert' ? PRO_SYSTEM_ADDON : FAST_SYSTEM_ADDON)
       : DEFAULT_SYSTEM_PROMPT + (isPro ? PRO_SYSTEM_ADDON : FAST_SYSTEM_ADDON);
 
-    const trimmedHistory = trimHistoryMessages(messages, 6, 1400, 6000);
+    const trimmedHistory = trimHistoryMessages(messages, 5, 1100, 4200);
     const userPrompt = String(
       prompt || (trimmedHistory.length > 0 ? trimmedHistory[trimmedHistory.length - 1].content : '')
     )
@@ -195,8 +195,14 @@ module.exports = async function handler(req, res) {
     }
 
     const cacheKey =
-      validAtts.length === 0 && trimmedHistory.length <= 2
-        ? makeCacheKey('chat', { mode, supportStyle, voice, userPrompt })
+      validAtts.length === 0 && trimmedHistory.length <= 3
+        ? makeCacheKey('chat', {
+            mode,
+            supportStyle,
+            voice,
+            prev: trimmedHistory.slice(-2, -1).map((m) => m.content.slice(0, 120)),
+            userPrompt,
+          })
         : null;
     if (cacheKey) {
       const cached = getCachedAiResponse(cacheKey);
@@ -250,7 +256,7 @@ module.exports = async function handler(req, res) {
               generationConfig: {
                 temperature: isPro ? 0.75 : 0.7,
                 thinkingConfig: { thinkingLevel: 'minimal' },
-                maxOutputTokens: voice ? 220 : isPro ? 1200 : 650,
+                maxOutputTokens: voice ? 180 : isPro ? 950 : 550,
               },
             }),
           });
@@ -260,7 +266,7 @@ module.exports = async function handler(req, res) {
             const reply = data.candidates?.[0]?.content?.parts?.[0]?.text;
             if (reply) {
               const payload = { success: true, reply, provider: `gemini-${model}` };
-              if (cacheKey) setCachedAiResponse(cacheKey, payload, 120_000);
+              if (cacheKey) setCachedAiResponse(cacheKey, payload, 600_000);
               return res.status(200).json(payload);
             }
           } else {
@@ -322,10 +328,10 @@ module.exports = async function handler(req, res) {
             Authorization: `Bearer ${openAiKey}`,
           },
           body: JSON.stringify({
-            model: isPro ? 'gpt-4o' : 'gpt-4o-mini',
+            model: 'gpt-4o-mini',
             messages: openAiMessages,
             temperature: isPro ? 0.75 : 0.7,
-            max_tokens: isPro ? 1200 : 650,
+            max_tokens: isPro ? 950 : 550,
           }),
         });
 
@@ -355,6 +361,7 @@ module.exports = async function handler(req, res) {
           model: 'openai',
           messages: relayMessages,
           temperature: isPro ? 0.75 : 0.7,
+          max_tokens: isPro ? 900 : 500,
         }),
       });
 

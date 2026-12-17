@@ -22,7 +22,7 @@ import {
   inferPieceType,
   type WinningProduct,
 } from '../productsStore';
-import { SafeCatalogImage, compressImageFile } from '../imageMemory';
+import { SafeCatalogImage, compressImageFile, compactInlineImage } from '../imageMemory';
 import { copyText as copyToClipboard } from '../clipboard';
 import { getGenMemory, addGenMemory, shuffle, pickOne, jitter } from '../aiGenerate';
 
@@ -945,7 +945,12 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
    * Prepara imediatamente um lote local personalizado/embaralhado como fallback.
    * Resolve quando a IA responde (ou falha/expira), para o loading aguardar o resultado real.
    */
-  const requestBackendHeadlines = (nameTarget: string, typeTarget: PieceType, imgTarget: string): Promise<void> => {
+  const requestBackendHeadlines = async (
+    nameTarget: string,
+    typeTarget: PieceType,
+    imgTarget: string,
+    includeImage = true
+  ): Promise<void> => {
     const reqId = ++requestIdRef.current;
     const memKey = headlinesMemoryKey(nameTarget);
     const avoid = getGenMemory(memKey);
@@ -958,36 +963,37 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 20000);
 
-    return import('../authSession')
-      .then(({ fetchAiEndpoint }) =>
-        fetchAiEndpoint('/api/generate-prompt', {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: 'headlines',
-            clothingName: nameTarget,
-            pieceType: typeTarget,
-            seed: randomSeed,
-            avoid,
-            imageDataUrl: imgTarget?.startsWith('data:image/') ? imgTarget : undefined,
-          }),
-          signal: controller.signal,
-        })
-      )
-      .then(async (res) => {
-        if (!res.ok) throw new Error('headlines api error');
-        const json = await res.json();
-        const normalized = normalizeAiHeadlines(json?.headlines, local, uid);
-        if (!normalized) throw new Error('headlines invalid');
-        if (reqId !== requestIdRef.current) return;
-        setAiHeadlines(normalized);
-        addGenMemory(memKey, normalized.map((h) => h.headline));
-      })
-      .catch(() => {
-        // Fallback: lote local personalizado (já aplicado) entra na memória para não repetir no próximo clique
-        if (reqId !== requestIdRef.current) return;
-        addGenMemory(memKey, local.map((h) => h.headline));
-      })
-      .finally(() => window.clearTimeout(timer));
+    try {
+      const compactImg =
+        includeImage && imgTarget?.startsWith('data:image/')
+          ? await compactInlineImage(imgTarget, 480, 0.78)
+          : undefined;
+      const { fetchAiEndpoint } = await import('../authSession');
+      const res = await fetchAiEndpoint('/api/generate-prompt', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'headlines',
+          clothingName: nameTarget,
+          pieceType: typeTarget,
+          seed: randomSeed,
+          avoid,
+          imageDataUrl: compactImg,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error('headlines api error');
+      const json = await res.json();
+      const normalized = normalizeAiHeadlines(json?.headlines, local, uid);
+      if (!normalized) throw new Error('headlines invalid');
+      if (reqId !== requestIdRef.current) return;
+      setAiHeadlines(normalized);
+      addGenMemory(memKey, normalized.map((h) => h.headline));
+    } catch {
+      if (reqId !== requestIdRef.current) return;
+      addGenMemory(memKey, local.map((h) => h.headline));
+    } finally {
+      window.clearTimeout(timer);
+    }
   };
 
   // Integração com a esteira de produtos
@@ -1172,7 +1178,7 @@ export function HeadlinesView({ onUse: _onUse }: { onUse?: (text: string) => voi
     clearScanTimers();
     clearMoreTimers();
     let aiDone = false;
-    requestBackendHeadlines(clothingName, pieceType, clothingImage).finally(() => {
+    requestBackendHeadlines(clothingName, pieceType, clothingImage, false).finally(() => {
       aiDone = true;
     });
     setIsAnalyzing(true);

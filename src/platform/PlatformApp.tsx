@@ -99,20 +99,19 @@ export default function PlatformApp() {
   const [startNew, setStartNew] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [authRequiredMsg, setAuthRequiredMsg] = useState<string | null>(null);
+  const [voiceIdleToast, setVoiceIdleToast] = useState<string | null>(null);
 
   // Orbiex Voice GLOBAL: a sessão de voz sobrevive à troca de abas
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceHistory, setVoiceHistory] = useState<VoiceTurn[]>([]);
   const [keepProductsAlive, setKeepProductsAlive] = useState<boolean>(() => fromHash() === 'products');
   const [keepPromptsAlive, setKeepPromptsAlive] = useState<boolean>(() => fromHash() === 'prompts');
-  useEffect(
-    () =>
-      onVoiceOpenRequest(() => {
-        setVoiceHistory(getVoiceHistory());
-        setVoiceOpen(true);
-      }),
-    [],
-  );
+  const openVoice = useCallback(() => {
+    setVoiceIdleToast(null);
+    setVoiceHistory(getVoiceHistory());
+    setVoiceOpen(true);
+  }, []);
+  useEffect(() => onVoiceOpenRequest(openVoice), [openVoice]);
   const closeVoice = useCallback(() => setVoiceOpen(false), []);
 
   // Controle oficial de autenticação na plataforma
@@ -268,11 +267,23 @@ export default function PlatformApp() {
       );
     };
     const onForceLogout = () => handleLogout();
+    let idleTimer: number | null = null;
+    const onVoiceIdleClosed = (ev: Event) => {
+      const msg =
+        (ev as CustomEvent<{ message?: string }>).detail?.message ||
+        'Modo Voz fechado após 1m45s de silêncio total para economizar créditos.';
+      setVoiceIdleToast(msg);
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => setVoiceIdleToast(null), 8000);
+    };
     window.addEventListener(AI_AUTH_REQUIRED_EVENT, onAuthRequired);
     window.addEventListener('orbiex:force-logout', onForceLogout);
+    window.addEventListener('orbiex:voice-idle-closed', onVoiceIdleClosed);
     return () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
       window.removeEventListener(AI_AUTH_REQUIRED_EVENT, onAuthRequired);
       window.removeEventListener('orbiex:force-logout', onForceLogout);
+      window.removeEventListener('orbiex:voice-idle-closed', onVoiceIdleClosed);
     };
   }, [handleLogout]);
 
@@ -475,6 +486,31 @@ export default function PlatformApp() {
         userName={profile?.name?.split(' ')[0]}
         currentView={VIEW_LABEL[view] || view}
       />
+
+      {voiceIdleToast && !voiceOpen && (
+        <div
+          role="status"
+          data-orbiex-voice-idle-toast="1"
+          className="mvz-fade-up fixed bottom-4 right-4 z-[195] flex max-w-[calc(100vw-2rem)] items-center gap-2.5 rounded-2xl border border-[var(--mvz-gold)]/40 bg-[#0d0c09]/95 px-3.5 py-2.5 text-[12px] text-[var(--mvz-gold-light)] shadow-[0_12px_32px_rgba(0,0,0,0.8)] backdrop-blur-xl"
+        >
+          <span className="max-w-[260px] leading-snug">{voiceIdleToast}</span>
+          <button
+            type="button"
+            onClick={openVoice}
+            className="mvz-btn-grad shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-black uppercase text-black"
+          >
+            Reabrir Voz
+          </button>
+          <button
+            type="button"
+            onClick={() => setVoiceIdleToast(null)}
+            aria-label="Fechar aviso"
+            className="shrink-0 rounded-lg px-1.5 py-1 text-[11px] text-white/60 hover:bg-white/10 hover:text-white"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
 
       <ProfileSettingsModal
         open={settingsOpen}

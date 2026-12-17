@@ -565,12 +565,8 @@ const PHASE_LABEL: Record<Phase, string> = {
 const WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
 
-const INITIAL_NO_SPEECH_MS = 25_000;
-const IDLE_PAUSE_MS = 45_000;
-const PAUSED_MUTED_DISCONNECT_MS = 15_000;
-const HIDDEN_GRACE_MS = 6_000;
-const HIDDEN_EXTERNAL_IDLE_MS = 35_000;
-const MAX_SESSION_MS = 180_000;
+export const VOICE_SILENCE_AUTO_CLOSE_MS = 105_000; // 1m45s (~1m30s a 2m) de silêncio total
+const VOICE_BG_RECONNECT_WINDOW_MS = VOICE_SILENCE_AUTO_CLOSE_MS;
 
 function buildSystemPrompt(
   userName: string | undefined,
@@ -715,7 +711,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const [agentCaption, setAgentCaption] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [sessionNeedsReauth, setSessionNeedsReauth] = useState(false);
-  const [isCreditSavePause, setIsCreditSavePause] = useState(false);
   const [sessionClosingSoonSec, setSessionClosingSoonSec] = useState<number | null>(null);
   const [actionBanner, setActionBanner] = useState<ActionBannerState | null>(null);
   const lastVoiceTokenFetchedAtRef = useRef(0);
@@ -754,10 +749,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const agentTextRef = useRef('');
   const lastUserVoiceRef = useRef(0);
   const lastInteractionAtRef = useRef(0);
-  const sessionStartedAtRef = useRef(0);
-  const hasSpokenOnceRef = useRef(false);
-  const mutedSinceRef = useRef(0);
-  const bgDisconnectTimerRef = useRef<number | null>(null);
+  const lastActivityWallRef = useRef(0);
   const streamNoiseFloorRef = useRef(0.012);
   const preRollFramesRef = useRef<ArrayBuffer[]>([]);
   const audioStreamOpenRef = useRef(false);
@@ -777,7 +769,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
   const returnNotifRef = useRef<Notification | null>(null);
   const wsClosedInBackgroundRef = useRef(false);
   const hiddenAtRef = useRef(0);
-  const pausedByCreditLimitRef = useRef(false);
   const recoveringHardwareRef = useRef(false);
   const reconnectFromBackgroundRef = useRef<(() => void) | null>(null);
   const historyRef = useRef(history);
@@ -1056,13 +1047,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     preRollFramesRef.current = [];
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
-    sessionStartedAtRef.current = 0;
-    hasSpokenOnceRef.current = false;
-    mutedSinceRef.current = 0;
-    if (bgDisconnectTimerRef.current !== null) {
-      window.clearTimeout(bgDisconnectTimerRef.current);
-      bgDisconnectTimerRef.current = null;
-    }
+    lastActivityWallRef.current = 0;
     workletRef.current?.disconnect();
     workletRef.current = null;
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1077,54 +1062,36 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     fxWetRef.current = null;
   }, [flushPlayback]);
 
+  const markVoiceActivity = useCallback(() => {
+    lastActivityWallRef.current = Date.now();
+    lastInteractionAtRef.current = performance.now();
+    setSessionClosingSoonSec((prev) => (prev === null ? null : null));
+  }, []);
+
+  /** Encerra e fecha o Modo Voz após 1m45s em silêncio total sem gasto desnecessário. */
+  const closeVoiceDueToSilence = useCallback(() => {
+    if (!openRef.current) return;
+    wsClosedInBackgroundRef.current = false;
+    mutedRef.current = true;
+    commitTurn();
+    teardown();
+    setSessionClosingSoonSec(null);
+    window.dispatchEvent(
+      new CustomEvent('orbiex:voice-idle-closed', {
+        detail: {
+          message: 'Modo Voz fechado após 1m45s de silêncio total para economizar créditos.',
+        },
+      })
+    );
+    onCloseRef.current?.();
+  }, [commitTurn, teardown]);
+
   useEffect(() => {
-    const clearBgTimer = () => {
-      if (bgDisconnectTimerRef.current !== null) {
-        window.clearTimeout(bgDisconnectTimerRef.current);
-        bgDisconnectTimerRef.current = null;
-      }
-    };
-    const pauseForCreditSafety = (msg: string) => {
-      if (!openRef.current) return;
-      pausedByCreditLimitRef.current = true;
-      wsClosedInBackgroundRef.current = false;
-      mutedRef.current = true;
-      commitTurn();
-      teardown();
-      setIsCreditSavePause(true);
-      setSessionClosingSoonSec(null);
-      setErrorMsg(msg);
-      go('error');
-    };
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
         hiddenAtRef.current = Date.now();
-        clearBgTimer();
-        if (!openRef.current || phaseRef.current === 'error') return;
-        const allowExternalBg =
-          isCopilotInstalled() &&
-          (lastSurfaceRef.current === 'external' || Boolean(pendingExternalRedirectRef.current));
-        if (!allowExternalBg) {
-          if (audioStreamOpenRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
-            audioStreamOpenRef.current = false;
-            try {
-              wsRef.current.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
-            } catch {
-              /* noop */
-            }
-          }
-          bgDisconnectTimerRef.current = window.setTimeout(() => {
-            bgDisconnectTimerRef.current = null;
-            if (document.visibilityState === 'hidden' && openRef.current && phaseRef.current !== 'error') {
-              pauseForCreditSafety(
-                'Modo Voz pausado porque você saiu da aba para evitar consumo de créditos. Toque na esfera para retomar.'
-              );
-            }
-          }, HIDDEN_GRACE_MS);
-        }
         return;
       }
-      clearBgTimer();
       lastSurfaceRef.current = 'orbiex';
       pendingExternalRedirectRef.current = null;
       if (returnNotifRef.current) {
@@ -1136,25 +1103,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         returnNotifRef.current = null;
       }
       if (!openRef.current) return;
+      const silentMs = lastActivityWallRef.current > 0 ? Date.now() - lastActivityWallRef.current : 0;
+      if (silentMs >= VOICE_SILENCE_AUTO_CLOSE_MS) {
+        closeVoiceDueToSilence();
+        return;
+      }
       void ensureAudioAndMicAlive();
-      if (wsClosedInBackgroundRef.current && !pausedByCreditLimitRef.current) {
+      if (wsClosedInBackgroundRef.current) {
         const hiddenElapsed = hiddenAtRef.current > 0 ? Date.now() - hiddenAtRef.current : 0;
         wsClosedInBackgroundRef.current = false;
-        if (hiddenElapsed < HIDDEN_EXTERNAL_IDLE_MS) {
+        if (hiddenElapsed < VOICE_BG_RECONNECT_WINDOW_MS) {
           reconnectFromBackgroundRef.current?.();
+        } else {
+          closeVoiceDueToSilence();
         }
       }
     };
     const onResumeGesture = () => {
       if (!openRef.current) return;
-      if (phaseRef.current !== 'error') {
-        lastInteractionAtRef.current = performance.now();
-      }
       void ensureAudioAndMicAlive();
     };
     const onPageExit = () => {
       if (!openRef.current) return;
-      clearBgTimer();
       try {
         teardown();
       } catch {
@@ -1166,17 +1136,14 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     window.addEventListener('pageshow', onResumeGesture);
     window.addEventListener('pagehide', onPageExit);
     window.addEventListener('beforeunload', onPageExit);
-    window.addEventListener('pointerdown', onResumeGesture, { capture: true, passive: true });
     return () => {
-      clearBgTimer();
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('focus', onResumeGesture);
       window.removeEventListener('pageshow', onResumeGesture);
       window.removeEventListener('pagehide', onPageExit);
       window.removeEventListener('beforeunload', onPageExit);
-      window.removeEventListener('pointerdown', onResumeGesture, true);
     };
-  }, [commitTurn, ensureAudioAndMicAlive, go, teardown]);
+  }, [closeVoiceDueToSilence, ensureAudioAndMicAlive, teardown]);
 
   /* ───── conectar à Live API ───── */
   const connect = useCallback(async () => {
@@ -1185,7 +1152,6 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     setUserCaption('');
     setAgentCaption('');
     setSessionNeedsReauth(false);
-    setIsCreditSavePause(false);
     setSessionClosingSoonSec(null);
     userTextRef.current = '';
     lastHeardUtteranceRef.current = '';
@@ -1195,16 +1161,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     const mobile = isMobileDevice();
     speechGateRef.current = createSpeechGateController(VOICE_SILENCE_GATE_MS, { mobile });
     wsClosedInBackgroundRef.current = false;
-    pausedByCreditLimitRef.current = false;
     preRollFramesRef.current = [];
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
-    hasSpokenOnceRef.current = false;
     mutedRef.current = false;
-    mutedSinceRef.current = 0;
     streamNoiseFloorRef.current = mobile ? 0.005 : 0.012;
+    lastActivityWallRef.current = Date.now();
     lastInteractionAtRef.current = performance.now();
-    sessionStartedAtRef.current = 0;
     setWaitingSilence(false);
     go('connecting');
 
@@ -1324,18 +1287,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN || mutedRef.current) return;
-        const allowBgStream =
-          isCopilotInstalled() &&
-          (lastSurfaceRef.current === 'external' || Boolean(pendingExternalRedirectRef.current));
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !allowBgStream) {
-          return;
-        }
 
         const now = performance.now();
         const frameRms = computePcm16Rms(ev.data);
         const gateRes = speechGateRef.current.onMicFrame(frameRms, now);
         if (gateRes.speechDetected) {
           lastUserVoiceRef.current = now;
+          markVoiceActivity();
           if (gateRes.shouldInterruptPlayback) {
             flushPlayback();
             if (agentTextRef.current) commitTurn();
@@ -1548,9 +1506,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
               ready = true;
               window.clearTimeout(timer);
               wsRef.current = ws;
-              const nowTs = performance.now();
-              lastInteractionAtRef.current = nowTs;
-              sessionStartedAtRef.current = nowTs;
+              markVoiceActivity();
               resolve({ connected: true, cleanSetup: true });
               go(mutedRef.current ? 'paused' : 'listening');
               return;
@@ -1558,8 +1514,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
 
             // Execução em tempo real de comandos de voz — na própria Orbiex OU no site externo (extensão)
             if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
-              hasSpokenOnceRef.current = true;
-              lastInteractionAtRef.current = performance.now();
+              markVoiceActivity();
               speechGateRef.current.onNewToolTurn();
             let extChecked: boolean | null = null;
             const isMobile = isMobileDevice();
@@ -2679,8 +2634,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           if (sc.inputTranscription?.text) {
             const nowTs = performance.now();
             if (/[a-zA-ZÀ-ÿ0-9]{2}/.test(sc.inputTranscription.text)) {
-              hasSpokenOnceRef.current = true;
-              lastInteractionAtRef.current = nowTs;
+              markVoiceActivity();
             }
             const trGate = speechGateRef.current.onServerInputTranscription(nowTs);
             if (trGate.shouldInterruptPlayback) {
@@ -2717,6 +2671,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           }
 
           if (sc.turnComplete) {
+            markVoiceActivity();
             speechGateRef.current.onServerTurnComplete();
             commitTurn();
             const st = speechGateRef.current.getStatus(performance.now());
@@ -2778,7 +2733,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       );
       go('error');
     }
-  }, [acquireWakeLock, aiFx, clearSilenceTimer, commitTurn, enqueueAudio, ensureAudioAndMicAlive, flushPlayback, go, resolveSurface, scheduleSilenceDrain, userName]);
+  }, [acquireWakeLock, aiFx, clearSilenceTimer, commitTurn, enqueueAudio, ensureAudioAndMicAlive, flushPlayback, go, markVoiceActivity, resolveSurface, scheduleSilenceDrain, userName]);
 
   useEffect(() => {
     reconnectFromBackgroundRef.current = () => {
@@ -2817,71 +2772,28 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     if (wet && ctx) wet.gain.setTargetAtTime(aiFx ? 1 : 0, ctx.currentTime, 0.05);
   }, [aiFx]);
 
-  /* Desconexão automática anti-desperdício: silêncio, aba oculta, microfone mutado ou limite contínuo de sessão */
+  /* Trava simples anti-gasto: fecha o Modo Voz só após 1m45s (105s) de silêncio total sem nenhuma fala */
   useEffect(() => {
     if (!open) return;
     const t = window.setInterval(() => {
       if (!openRef.current || !wsRef.current) return;
       const p = phaseRef.current;
-      if (p === 'connecting' || p === 'error') return;
-
-      const now = performance.now();
-      const idleMs = lastInteractionAtRef.current > 0 ? now - lastInteractionAtRef.current : 0;
-      const sessionMs = sessionStartedAtRef.current > 0 ? now - sessionStartedAtRef.current : 0;
-      const pausedMs = p === 'paused' && mutedSinceRef.current > 0 ? now - mutedSinceRef.current : 0;
-      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-
-      const stopSessionForSavings = (msg: string) => {
-        pausedByCreditLimitRef.current = true;
-        wsClosedInBackgroundRef.current = false;
-        mutedRef.current = true;
-        commitTurn();
-        teardown();
-        setIsCreditSavePause(true);
-        setSessionClosingSoonSec(null);
-        setErrorMsg(msg);
-        go('error');
-      };
-
-      if (pausedMs >= PAUSED_MUTED_DISCONNECT_MS) {
-        stopSessionForSavings(
-          'Conexão encerrada após 15s com o microfone pausado para economizar créditos. Toque na esfera para continuar.'
-        );
+      if (p === 'connecting' || p === 'error' || p === 'thinking' || p === 'speaking' || sourcesRef.current.size > 0) {
+        setSessionClosingSoonSec((prev) => (prev === null ? null : null));
         return;
       }
 
-      if (isHidden && idleMs >= HIDDEN_EXTERNAL_IDLE_MS) {
-        stopSessionForSavings(
-          'Modo Voz pausado após 35s em segundo plano para evitar desperdício de créditos. Toque na esfera para retomar.'
-        );
-        return;
-      }
-
-      // Não corta enquanto a IA está concluindo a frase atual (exceto limite absoluto +15s)
-      if (p === 'speaking' && sessionMs < MAX_SESSION_MS + 15_000) {
-        return;
-      }
-
-      if (!hasSpokenOnceRef.current && sessionMs >= INITIAL_NO_SPEECH_MS) {
-        stopSessionForSavings(
-          'Modo Voz pausado após 25s sem fala para proteger seus créditos. Toque na esfera para começar.'
-        );
-      } else if (idleMs >= IDLE_PAUSE_MS) {
-        stopSessionForSavings(
-          'Modo Voz pausado automaticamente após 45s de inatividade para evitar gasto de créditos. Toque na esfera para continuar.'
-        );
-      } else if (sessionMs >= MAX_SESSION_MS) {
-        stopSessionForSavings(
-          'Sessão pausada após 3 minutos contínuos para proteger seus créditos. Toque na esfera para continuar.'
-        );
-      } else if (sessionMs >= MAX_SESSION_MS - 15_000) {
-        setSessionClosingSoonSec(Math.max(1, Math.ceil((MAX_SESSION_MS - sessionMs) / 1000)));
+      const silentMs = lastActivityWallRef.current > 0 ? Date.now() - lastActivityWallRef.current : 0;
+      if (silentMs >= VOICE_SILENCE_AUTO_CLOSE_MS) {
+        closeVoiceDueToSilence();
+      } else if (silentMs >= VOICE_SILENCE_AUTO_CLOSE_MS - 15_000) {
+        setSessionClosingSoonSec(Math.max(1, Math.ceil((VOICE_SILENCE_AUTO_CLOSE_MS - silentMs) / 1000)));
       } else {
-        setSessionClosingSoonSec(null);
+        setSessionClosingSoonSec((prev) => (prev === null ? null : null));
       }
     }, 2000);
     return () => window.clearInterval(t);
-  }, [open, commitTurn, teardown, go]);
+  }, [open, closeVoiceDueToSilence]);
 
   /* ESC fecha */
   useEffect(() => {
@@ -3027,28 +2939,27 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
       connect();
     } else if (p === 'speaking') {
       // interrompe a fala atual e descarta o resto desta resposta
+      markVoiceActivity();
       speechGateRef.current.onServerInterrupted();
       flushPlayback();
       commitTurn();
       go('listening');
     } else if (p === 'paused') {
       mutedRef.current = false;
-      mutedSinceRef.current = 0;
+      markVoiceActivity();
       go('listening');
     }
   };
 
   const toggleMute = () => {
     if (phaseRef.current === 'error' || phaseRef.current === 'connecting') return;
-    lastInteractionAtRef.current = performance.now();
+    markVoiceActivity();
     if (mutedRef.current) {
       mutedRef.current = false;
-      mutedSinceRef.current = 0;
       void ensureAudioAndMicAlive();
       go(sourcesRef.current.size ? 'speaking' : 'listening');
     } else {
       mutedRef.current = true;
-      mutedSinceRef.current = performance.now();
       preRollFramesRef.current = [];
       if (audioStreamOpenRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
         audioStreamOpenRef.current = false;
@@ -3071,13 +2982,13 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     waitingSilence
       ? 'Executado — aguardando 3s de silêncio para responder (pode continuar falando)...'
       : phase === 'listening'
-      ? 'Proteção ativa: pausa automática em 45s de silêncio ou ao sair da aba.'
+      ? 'Pode abrir abas, trocar de guia e voltar falando normalmente (fecha só após 1m45s em silêncio total).'
       : phase === 'speaking'
       ? 'Fale por cima ou toque na esfera para interromper.'
       : phase === 'thinking'
       ? 'Executando...'
       : phase === 'paused'
-      ? 'Microfone pausado (desconecta em 15s se não retomar).'
+      ? 'Microfone pausado — toque no microfone para voltar a falar (fecha após 1m45s sem uso).'
       : phase === 'connecting'
       ? 'Conectando ao núcleo de voz Orbiex...'
       : '';
@@ -3512,7 +3423,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
         <div className="mt-4 sm:mt-6 min-h-[92px] w-full max-w-xl text-center">
           {phase === 'error' ? (
             <div className="flex flex-col items-center gap-3">
-              <p className={`text-[14px] leading-relaxed ${isCreditSavePause ? 'text-[var(--mvz-gold-light)]' : 'text-rose-300/90'}`}>
+              <p className="text-[14px] leading-relaxed text-rose-300/90">
                 {errorMsg}
               </p>
               {sessionNeedsReauth && (
@@ -3537,7 +3448,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
           ) : null}
           {sessionClosingSoonSec !== null && phase !== 'error' ? (
             <p className="mt-2.5 text-[11.5px] font-bold text-amber-300">
-              Pausa automática de economia em {sessionClosingSoonSec}s (toque na esfera se precisar retomar)
+              Fechando por silêncio total em {sessionClosingSoonSec}s (fale algo para continuar)
             </p>
           ) : (
             <p className="mt-2.5 text-[11px] text-white/35">{hint}</p>

@@ -1200,6 +1200,7 @@ export function VoiceMode({ open, onClose, history, onTurn, onNavigate, userName
     audioStreamOpenRef.current = false;
     lastVoiceSentAtRef.current = 0;
     hasSpokenOnceRef.current = false;
+    mutedRef.current = false;
     mutedSinceRef.current = 0;
     streamNoiseFloorRef.current = mobile ? 0.005 : 0.012;
     lastInteractionAtRef.current = performance.now();

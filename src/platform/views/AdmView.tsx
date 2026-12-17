@@ -20,6 +20,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   User,
@@ -27,6 +28,7 @@ import {
   Users,
   Video,
   Lock,
+  X,
 } from 'lucide-react';
 import type { ViewId } from '../data';
 import {
@@ -44,13 +46,13 @@ import {
 import {
   isImgurPageUrl,
   normalizePromptMediaUrl,
-  PROMPT_CATEGORIES,
   resolveRemoteVideoUrl,
   usePrompts,
 } from '../promptsStore';
 import { PromptVideo } from '../PromptVideo';
 import { supabase } from '../../lib/supabaseClient';
 import { copyText } from '../clipboard';
+import { compressImageFile } from '../imageMemory';
 
 interface AdminUserItem {
   email: string;
@@ -59,17 +61,6 @@ interface AdminUserItem {
   platform: string;
   updated_at: string;
 }
-
-const PRODUCT_CATEGORIES = [
-  'Fitness',
-  'Croppeds',
-  'Vestidos',
-  'Modeladores',
-  'Alfaiataria',
-  'Moda Praia',
-  'Plus Size',
-  'Externo',
-] as const;
 
 async function compressImageFileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -113,22 +104,33 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
     products,
     globalProducts,
     hiddenBaseIds,
+    categories: productCategories,
+    hiddenFilters: hiddenProductFilters,
     loadingGlobal,
     refreshGlobal,
     publishGlobalProduct,
     removeGlobalProduct,
     restoreHiddenBaseProducts,
+    createGlobalProductFilter,
+    removeGlobalProductFilter,
+    restoreHiddenProductFilters,
   } = useProducts();
 
   const {
     prompts,
     globalPrompts,
     hiddenBaseIds: hiddenBasePromptIds,
+    categories: promptCategories,
+    hiddenFilters: hiddenPromptFilters,
     loadingGlobal: loadingGlobalPrompts,
     refreshGlobal: refreshGlobalPrompts,
     publishGlobalPrompt,
     removeGlobalPrompt,
     restoreHiddenBasePrompts,
+    uploadGlobalMediaFile,
+    createGlobalPromptFilter,
+    removeGlobalPromptFilter,
+    restoreHiddenPromptFilters,
   } = usePrompts();
 
   // ── Aba Produto Global ─────────────────────────────────────────────
@@ -138,6 +140,12 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
   const [prodLink, setProdLink] = useState('');
   const [prodImage, setProdImage] = useState('');
   const [prodCategory, setProdCategory] = useState<string>('Fitness');
+  const [prodCustomCatInput, setProdCustomCatInput] = useState('');
+  const [showInlineNewProdFilter, setShowInlineNewProdFilter] = useState(false);
+  const [prodFilterInput, setProdFilterInput] = useState('');
+  const [prodFilterBusy, setProdFilterBusy] = useState(false);
+  const [prodListScope, setProdListScope] = useState<'admin' | 'all'>('admin');
+  const [prodListSearch, setProdListSearch] = useState('');
   const [prodCommission, setProdCommission] = useState('20%');
   const [imageMode, setImageMode] = useState<'upload' | 'url'>('upload');
   const [isDragging, setIsDragging] = useState(false);
@@ -146,17 +154,31 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
   const [deletingProdId, setDeletingProdId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // ── Aba Prompt Global (com Vídeo) ──────────────────────────────────
+  // ── Aba Prompt Global (Vídeo OU Imagem de Referência + Filtros) ────
+  const [promptItemKind, setPromptItemKind] = useState<'video' | 'image'>('video');
+  const [promptVideoInputMode, setPromptVideoInputMode] = useState<'url' | 'upload'>('url');
+  const [promptRefImageMode, setPromptRefImageMode] = useState<'upload' | 'url'>('upload');
   const [promptVideoUrl, setPromptVideoUrl] = useState('');
+  const [promptRefImageUrl, setPromptRefImageUrl] = useState('');
+  const [promptAsReference, setPromptAsReference] = useState(true);
+  const [promptMediaUploading, setPromptMediaUploading] = useState(false);
   const [resolvedPreviewUrl, setResolvedPreviewUrl] = useState('');
   const [promptVideoStatus, setPromptVideoStatus] = useState<'idle' | 'resolving' | 'ready' | 'error'>('idle');
   const [promptTitle, setPromptTitle] = useState('');
   const [promptText, setPromptText] = useState('');
   const [promptCategory, setPromptCategory] = useState<string>('Animações');
+  const [showInlineNewPromptFilter, setShowInlineNewPromptFilter] = useState(false);
+  const [promptCustomCatInput, setPromptCustomCatInput] = useState('');
+  const [promptFilterInput, setPromptFilterInput] = useState('');
+  const [promptFilterBusy, setPromptFilterBusy] = useState(false);
+  const [promptListScope, setPromptListScope] = useState<'admin' | 'all'>('admin');
+  const [promptListSearch, setPromptListSearch] = useState('');
   const [promptDescription, setPromptDescription] = useState('');
   const [promptBusy, setPromptBusy] = useState(false);
   const [promptNotice, setPromptNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [deletingPromptId, setDeletingPromptId] = useState<string | null>(null);
+  const promptVideoFileInputRef = useRef<HTMLInputElement>(null);
+  const promptRefImageInputRef = useRef<HTMLInputElement>(null);
 
   // ── Aba Usuário Manual ─────────────────────────────────────────────
   const [userName, setUserName] = useState('');
@@ -290,6 +312,11 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
       return;
     }
 
+    const effectiveProdCategory =
+      showInlineNewProdFilter && prodCustomCatInput.trim()
+        ? prodCustomCatInput.trim()
+        : prodCategory;
+
     setProdBusy(true);
     try {
       const result = await publishGlobalProduct({
@@ -297,7 +324,7 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
         image: prodImage,
         price: hideProdPrice ? '' : prodPrice,
         link: prodLink,
-        category: prodCategory,
+        category: effectiveProdCategory,
         country: selectedMarket.country,
         language: selectedMarket.language,
         commissionRate: prodCommission,
@@ -308,9 +335,15 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
         return;
       }
 
+      if (showInlineNewProdFilter && prodCustomCatInput.trim()) {
+        setProdCategory(effectiveProdCategory);
+        setProdCustomCatInput('');
+        setShowInlineNewProdFilter(false);
+      }
+
       setProdNotice({
         ok: true,
-        text: `Produto "${result.product?.name}" (${selectedMarket.flag} ${selectedMarket.badgeText}) publicado! Ele já aparece para todos os usuários na aba Produtos.`,
+        text: `Produto "${result.product?.name}" (${effectiveProdCategory} • ${selectedMarket.flag} ${selectedMarket.badgeText}) publicado! Ele já aparece para todos na aba Produtos.`,
       });
       setProdName('');
       setProdPrice('');
@@ -334,10 +367,130 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
     }
   };
 
+  const handleCreateProductFilter = async () => {
+    const clean = prodFilterInput.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    setProdFilterBusy(true);
+    try {
+      const res = await createGlobalProductFilter(clean);
+      if (!res.ok) {
+        setProdNotice({ ok: false, text: res.error || 'Não foi possível criar o filtro.' });
+        return;
+      }
+      setProdCategory(res.name || clean);
+      setProdFilterInput('');
+      setProdNotice({ ok: true, text: `Filtro "${res.name || clean}" criado e liberado para todos em Produtos!` });
+    } finally {
+      setProdFilterBusy(false);
+    }
+  };
+
+  const handleRemoveProductFilter = async (name: string) => {
+    setProdFilterBusy(true);
+    try {
+      const res = await removeGlobalProductFilter(name);
+      if (!res.ok) {
+        setProdNotice({ ok: false, text: res.error || 'Não foi possível remover o filtro.' });
+        return;
+      }
+      if (prodCategory.toLowerCase() === name.toLowerCase()) {
+        const nextCat = productCategories.find((c) => c.toLowerCase() !== name.toLowerCase()) || 'Fitness';
+        setProdCategory(nextCat);
+      }
+    } finally {
+      setProdFilterBusy(false);
+    }
+  };
+
+  const handlePromptVideoFile = async (file?: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
+      setPromptNotice({ ok: false, text: 'Selecione um arquivo de vídeo (MP4, WebM ou MOV).' });
+      return;
+    }
+    setPromptNotice(null);
+    setPromptMediaUploading(true);
+    setPromptVideoStatus('resolving');
+    try {
+      const res = await uploadGlobalMediaFile(file);
+      if (!res.ok || !res.mediaUrl) {
+        setPromptVideoStatus('error');
+        setPromptNotice({ ok: false, text: res.error || 'Erro ao enviar o vídeo.' });
+        return;
+      }
+      setPromptVideoUrl(res.mediaUrl);
+      setResolvedPreviewUrl(res.mediaUrl);
+      setPromptVideoStatus('idle');
+    } finally {
+      setPromptMediaUploading(false);
+    }
+  };
+
+  const handlePromptRefImageFile = async (file?: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setPromptNotice({ ok: false, text: 'Selecione uma imagem (JPG, PNG ou WebP).' });
+      return;
+    }
+    setPromptNotice(null);
+    setPromptMediaUploading(true);
+    try {
+      const res = await uploadGlobalMediaFile(file);
+      if (res.ok && res.mediaUrl) {
+        setPromptRefImageUrl(res.mediaUrl);
+      } else {
+        const fallback = await compressImageFile(file, 960, 0.85);
+        setPromptRefImageUrl(fallback);
+      }
+    } catch (err) {
+      setPromptNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erro ao processar a imagem de referência.',
+      });
+    } finally {
+      setPromptMediaUploading(false);
+    }
+  };
+
+  const handleCreatePromptFilter = async () => {
+    const clean = promptFilterInput.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    setPromptFilterBusy(true);
+    try {
+      const res = await createGlobalPromptFilter(clean);
+      if (!res.ok) {
+        setPromptNotice({ ok: false, text: res.error || 'Não foi possível criar o filtro.' });
+        return;
+      }
+      setPromptCategory(res.name || clean);
+      setPromptFilterInput('');
+      setPromptNotice({ ok: true, text: `Filtro "${res.name || clean}" criado na Biblioteca de Prompts para todos os usuários!` });
+    } finally {
+      setPromptFilterBusy(false);
+    }
+  };
+
+  const handleRemovePromptFilter = async (name: string) => {
+    setPromptFilterBusy(true);
+    try {
+      const res = await removeGlobalPromptFilter(name);
+      if (!res.ok) {
+        setPromptNotice({ ok: false, text: res.error || 'Não foi possível remover o filtro.' });
+        return;
+      }
+      if (promptCategory.toLowerCase() === name.toLowerCase()) {
+        const nextCat = promptCategories.find((c) => c.toLowerCase() !== name.toLowerCase()) || 'Animações';
+        setPromptCategory(nextCat);
+      }
+    } finally {
+      setPromptFilterBusy(false);
+    }
+  };
+
   useEffect(() => {
     const raw = promptVideoUrl.trim();
-    if (!raw) {
-      setResolvedPreviewUrl('');
+    if (!raw || raw.startsWith('/api/prompts?') || raw.startsWith('data:video/')) {
+      setResolvedPreviewUrl(raw);
       setPromptVideoStatus('idle');
       return;
     }
@@ -373,12 +526,35 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
   const handlePublishPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     setPromptNotice(null);
-    if (!promptVideoUrl.trim()) {
-      setPromptNotice({ ok: false, text: 'Cole a URL do vídeo hospedado para o card.' });
+    const effectiveFilterCategory =
+      showInlineNewPromptFilter && promptCustomCatInput.trim()
+        ? promptCustomCatInput.trim()
+        : promptCategory;
+
+    if (!effectiveFilterCategory) {
+      setPromptNotice({ ok: false, text: 'Escolha ou crie um filtro/categoria.' });
       return;
     }
-    if (!promptTitle.trim() || !promptText.trim()) {
-      setPromptNotice({ ok: false, text: 'Preencha o nome do prompt e cole o texto do prompt.' });
+
+    const activeMediaUrl =
+      promptItemKind === 'image' ? promptRefImageUrl.trim() : (resolvedPreviewUrl || promptVideoUrl).trim();
+
+    if (!activeMediaUrl) {
+      setPromptNotice({
+        ok: false,
+        text:
+          promptItemKind === 'image'
+            ? 'Suba ou cole a URL da imagem de referência.'
+            : 'Envie o vídeo ou cole a URL do vídeo hospedado para o card.',
+      });
+      return;
+    }
+    if (!promptTitle.trim()) {
+      setPromptNotice({ ok: false, text: 'Preencha o nome do card.' });
+      return;
+    }
+    if (promptItemKind === 'video' && !promptText.trim()) {
+      setPromptNotice({ ok: false, text: 'Cole o texto do prompt.' });
       return;
     }
 
@@ -386,26 +562,38 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
     try {
       const res = await publishGlobalPrompt({
         title: promptTitle,
-        mediaUrl: resolvedPreviewUrl || promptVideoUrl,
+        mediaUrl: activeMediaUrl,
         prompt: promptText,
-        filterCategory: promptCategory,
+        filterCategory: effectiveFilterCategory,
         description: promptDescription,
-        mediaType: 'video',
+        mediaType: promptItemKind,
+        isReference: promptItemKind === 'image' ? promptAsReference : false,
       });
       if (!res.ok) {
-        setPromptNotice({ ok: false, text: res.error || 'Não foi possível publicar o prompt.' });
+        setPromptNotice({ ok: false, text: res.error || 'Não foi possível publicar.' });
         return;
+      }
+      if (showInlineNewPromptFilter && promptCustomCatInput.trim()) {
+        setPromptCategory(effectiveFilterCategory);
+        setPromptCustomCatInput('');
+        setShowInlineNewPromptFilter(false);
       }
       setPromptNotice({
         ok: true,
-        text: `Prompt "${res.promptCard?.title}" publicado! O card com vídeo já aparece para todos na Biblioteca de Prompts.`,
+        text:
+          promptItemKind === 'image'
+            ? `Imagem de referência "${res.promptCard?.title}" publicada no filtro "${effectiveFilterCategory}" para todos os usuários!`
+            : `Prompt "${res.promptCard?.title}" publicado no filtro "${effectiveFilterCategory}" para todos na Biblioteca de Prompts!`,
       });
       setPromptVideoUrl('');
+      setPromptRefImageUrl('');
       setResolvedPreviewUrl('');
       setPromptTitle('');
       setPromptText('');
       setPromptDescription('');
       setPromptVideoStatus('idle');
+      if (promptVideoFileInputRef.current) promptVideoFileInputRef.current.value = '';
+      if (promptRefImageInputRef.current) promptRefImageInputRef.current.value = '';
     } finally {
       setPromptBusy(false);
     }
@@ -894,20 +1082,39 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
               )}
 
               <div>
-                <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                  Categoria
-                </label>
-                <select
-                  value={prodCategory}
-                  onChange={(e) => setProdCategory(e.target.value)}
-                  className="mvz-input h-11 w-full px-3 text-sm text-white"
-                >
-                  {PRODUCT_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                    Categoria / Filtro
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineNewProdFilter((v) => !v)}
+                    className="text-[10.5px] font-bold text-[var(--mvz-gold-light)] hover:underline"
+                  >
+                    {showInlineNewProdFilter ? 'Usar existente' : '+ Novo filtro'}
+                  </button>
+                </div>
+                {showInlineNewProdFilter ? (
+                  <input
+                    type="text"
+                    value={prodCustomCatInput}
+                    onChange={(e) => setProdCustomCatInput(e.target.value)}
+                    placeholder="Ex: Calçados, Skincare..."
+                    className="mvz-input h-11 w-full px-3 text-sm text-white"
+                  />
+                ) : (
+                  <select
+                    value={prodCategory}
+                    onChange={(e) => setProdCategory(e.target.value)}
+                    className="mvz-input h-11 w-full px-3 text-sm text-white"
+                  >
+                    {productCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div>
@@ -960,12 +1167,94 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
             </button>
           </form>
 
-          {/* Lista de Produtos Globais Publicados */}
+          {/* Gerenciador de Filtros Globais de Produtos */}
           <div className="mt-6 border-t border-white/10 pt-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
-                Produtos Publicados pelo ADM ({globalProducts.length})
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
+                <Tag size={12} />
+                Filtros de Produtos ({productCategories.length})
               </span>
+              {hiddenProductFilters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void restoreHiddenProductFilters()}
+                  className="text-[11px] font-semibold text-amber-300/80 underline hover:text-amber-200"
+                >
+                  Restaurar {hiddenProductFilters.length} filtro(s) padrão
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={prodFilterInput}
+                onChange={(e) => setProdFilterInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCreateProductFilter();
+                  }
+                }}
+                placeholder="Criar novo filtro de produto (ex: Calçados)"
+                className="mvz-input h-9 flex-1 px-3 text-xs text-white"
+              />
+              <button
+                type="button"
+                disabled={prodFilterBusy || !prodFilterInput.trim()}
+                onClick={() => void handleCreateProductFilter()}
+                className="shrink-0 rounded-xl border border-[var(--mvz-gold)]/50 bg-[var(--mvz-gold)]/15 px-3 text-[11px] font-extrabold text-[var(--mvz-gold-light)] hover:bg-[var(--mvz-gold)] hover:text-black disabled:opacity-45"
+              >
+                + Criar Filtro
+              </button>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {productCategories.map((cat) => (
+                <span
+                  key={cat}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/85"
+                >
+                  <span>{cat}</span>
+                  <button
+                    type="button"
+                    disabled={prodFilterBusy}
+                    onClick={() => void handleRemoveProductFilter(cat)}
+                    title={`Remover filtro ${cat}`}
+                    className="rounded-full p-0.5 text-white/45 hover:bg-red-500/20 hover:text-red-300"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Lista de Produtos Globais Publicados / Todos */}
+          <div className="mt-6 border-t border-white/10 pt-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setProdListScope('admin')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    prodListScope === 'admin'
+                      ? 'bg-[var(--mvz-gold)] text-black'
+                      : 'bg-white/5 text-white/65 hover:text-white'
+                  }`}
+                >
+                  ADM ({globalProducts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProdListScope('all')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    prodListScope === 'all'
+                      ? 'bg-[var(--mvz-gold)] text-black'
+                      : 'bg-white/5 text-white/65 hover:text-white'
+                  }`}
+                >
+                  Todos ({products.length})
+                </button>
+              </div>
               <div className="flex items-center gap-3">
                 {hiddenBaseIds.length > 0 && (
                   <button
@@ -987,13 +1276,37 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
               </div>
             </div>
 
-            {globalProducts.length === 0 ? (
-              <div className="rounded-2xl border border-white/5 bg-black/30 px-4 py-5 text-center text-xs text-[var(--mvz-dim)]">
-                Nenhum produto global adicionado ainda. O próximo que você publicar aparecerá aqui e na aba Produtos de todos.
+            {prodListScope === 'all' && (
+              <div className="relative mb-2.5">
+                <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                <input
+                  type="text"
+                  value={prodListSearch}
+                  onChange={(e) => setProdListSearch(e.target.value)}
+                  placeholder="Filtrar produtos do catálogo para remover..."
+                  className="mvz-input h-9 w-full pl-8 pr-3 text-xs text-white"
+                />
               </div>
-            ) : (
+            )}
+
+            {(() => {
+              const sourceList = prodListScope === 'admin' ? globalProducts : products;
+              const q = prodListSearch.trim().toLowerCase();
+              const visibleList =
+                prodListScope === 'all' && q
+                  ? sourceList.filter((p) => p.name.toLowerCase().includes(q) || String(p.category || '').toLowerCase().includes(q))
+                  : sourceList.slice(0, 50);
+
+              if (visibleList.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-white/5 bg-black/30 px-4 py-5 text-center text-xs text-[var(--mvz-dim)]">
+                    Nenhum produto encontrado nesta lista.
+                  </div>
+                );
+              }
+              return (
               <div className="mvz-scroll max-h-[260px] space-y-2.5 overflow-y-auto pr-1">
-                {globalProducts.map((p) => (
+                {visibleList.map((p) => (
                   <div
                     key={p.id}
                     className="flex items-center gap-3 rounded-2xl border border-white/10 bg-black/45 p-2.5"
@@ -1040,7 +1353,7 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                       disabled={deletingProdId === p.id}
                       onClick={() => void handleDeleteGlobalProduct(p.id)}
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-red-500/20 bg-red-500/10 text-red-400 transition hover:bg-red-500/25 hover:text-white disabled:opacity-50"
-                      title="Remover produto global"
+                      title="Remover produto para todos os usuários"
                     >
                       {deletingProdId === p.id ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -1051,23 +1364,55 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                   </div>
                 ))}
               </div>
-            )}
+              );
+            })()}
           </div>
         </section>
 
-        {/* ── 2. ADICIONAR PROMPT GLOBAL (COM VÍDEO) ────────────────── */}
+        {/* ── 2. ADICIONAR PROMPT, IMAGEM DE REFERÊNCIA & FILTROS ────────── */}
         <section className="flex flex-col rounded-3xl border border-[var(--mvz-line-strong)] bg-[#0d0c0a] p-6 shadow-[0_14px_40px_rgba(0,0,0,0.55)]">
-          <div className="flex items-center justify-between border-b border-white/10 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--mvz-gold)]/15 text-[var(--mvz-gold)]">
-                <Film size={19} />
+                {promptItemKind === 'image' ? <ImagePlus size={19} /> : <Film size={19} />}
               </div>
               <div>
-                <h2 className="text-[16px] font-extrabold text-white">Adicionar Prompt (Para Todos)</h2>
+                <h2 className="text-[16px] font-extrabold text-white">
+                  {promptItemKind === 'image'
+                    ? 'Adicionar Imagem de Referência (Para Todos)'
+                    : 'Adicionar Prompt + Vídeo (Para Todos)'}
+                </h2>
                 <p className="text-[11.5px] text-[var(--mvz-muted)]">
-                  Cria um card com vídeo rodando em loop + prompt para todos copiarem
+                  Crie novos filtros, envie vídeos ou imagens de referência para todos os usuários
                 </p>
               </div>
+            </div>
+
+            <div className="flex rounded-xl border border-white/10 bg-black/50 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPromptItemKind('video');
+                  if (promptCategory === 'Imagens') setPromptCategory('Animações');
+                }}
+                className={`rounded-lg px-2.5 py-1.5 font-bold transition ${
+                  promptItemKind === 'video' ? 'bg-[var(--mvz-gold)] text-black' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                Prompt + Vídeo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPromptItemKind('image');
+                  if (promptCategory === 'Animações') setPromptCategory('Imagens');
+                }}
+                className={`rounded-lg px-2.5 py-1.5 font-bold transition ${
+                  promptItemKind === 'image' ? 'bg-[var(--mvz-gold)] text-black' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                Imagem Referência
+              </button>
             </div>
           </div>
 
@@ -1093,27 +1438,90 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
           )}
 
           <form onSubmit={handlePublishPrompt} className="mt-5 space-y-4">
-            {/* URL do Vídeo Hospedado + Prévia ao vivo */}
+            {promptItemKind === 'video' ? (
+            /* URL ou Upload do Vídeo + Prévia ao vivo */
             <div>
-              <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                URL do Vídeo Hospedado *
-              </label>
-              <div className="relative flex items-center">
-                <Video size={15} className="pointer-events-none absolute left-3.5 text-white/40" />
-                <input
-                  type="text"
-                  required
-                  value={promptVideoUrl}
-                  onChange={(e) => {
-                    setPromptVideoUrl(e.target.value);
-                  }}
-                  placeholder="https://imgur.com/... ou https://i.imgur.com/seuvideo.mp4"
-                  className="mvz-input h-11 w-full pl-10 pr-3.5 text-sm text-white"
-                />
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                  Vídeo do Card (Link ou Upload) *
+                </label>
+                <div className="flex rounded-lg border border-white/10 bg-black/50 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPromptVideoInputMode('url')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      promptVideoInputMode === 'url'
+                        ? 'bg-[var(--mvz-gold)] text-black font-bold'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    Colar Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptVideoInputMode('upload')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      promptVideoInputMode === 'upload'
+                        ? 'bg-[var(--mvz-gold)] text-black font-bold'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    Subir Vídeo
+                  </button>
+                </div>
               </div>
-              <p className="mt-1 text-[11px] text-[var(--mvz-dim)]">
-                Pode colar link direto (.mp4/.webm) ou link de vídeo do Imgur, Dropbox ou Google Drive — convertemos para .mp4 automaticamente.
-              </p>
+
+              {promptVideoInputMode === 'url' ? (
+                <>
+                  <div className="relative flex items-center">
+                    <Video size={15} className="pointer-events-none absolute left-3.5 text-white/40" />
+                    <input
+                      type="text"
+                      value={promptVideoUrl}
+                      onChange={(e) => {
+                        setPromptVideoUrl(e.target.value);
+                      }}
+                      placeholder="https://imgur.com/... ou https://i.imgur.com/seuvideo.mp4"
+                      className="mvz-input h-11 w-full pl-10 pr-3.5 text-sm text-white"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--mvz-dim)]">
+                    Pode colar link direto (.mp4/.webm) ou link do Imgur, Dropbox ou Google Drive.
+                  </p>
+                </>
+              ) : (
+                <div
+                  onClick={() => promptVideoFileInputRef.current?.click()}
+                  className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/15 bg-black/40 p-4 text-center transition hover:border-[var(--mvz-gold)]/55"
+                >
+                  <input
+                    ref={promptVideoFileInputRef}
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,video/x-m4v"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePromptVideoFile(f);
+                    }}
+                  />
+                  {promptMediaUploading ? (
+                    <div className="flex items-center gap-2 text-xs font-bold text-[var(--mvz-gold-light)]">
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>Enviando vídeo para a plataforma...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <Upload size={20} className="text-[var(--mvz-gold)]" />
+                      <span className="mt-1.5 text-xs font-bold text-white">
+                        {promptVideoUrl ? 'Vídeo pronto! Clique para trocar' : 'Clique para enviar um vídeo MP4 / WebM'}
+                      </span>
+                      <span className="mt-0.5 text-[10.5px] text-[var(--mvz-dim)]">
+                        Clipes curtos (até 3,5 MB direto ou 9 MB via Storage) para loop automático no card
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
 
               {promptVideoUrl.trim() && (
                 <div className="mt-2.5 flex items-center gap-3 rounded-2xl border border-white/10 bg-black/50 p-3">
@@ -1151,70 +1559,214 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                       }`}
                     >
                       {promptVideoStatus === 'resolving'
-                        ? 'Convertendo link do Imgur para .mp4 direto...'
+                        ? 'Preparando vídeo...'
                         : promptVideoStatus === 'ready'
                         ? 'Vídeo carregado e rodando em loop!'
                         : promptVideoStatus === 'error'
                         ? 'Não foi possível reproduzir este link'
                         : 'Carregando prévia do vídeo...'}
                     </div>
-                    <div className="mt-0.5 text-[var(--mvz-muted)]">
+                    <div className="mt-0.5 truncate text-[var(--mvz-muted)]">
                       {promptVideoStatus === 'error'
-                        ? 'No Imgur, passe o mouse no vídeo > botão direito > "Copiar endereço do vídeo" (precisa ser o arquivo .mp4, ou álbum público).'
-                        : resolvedPreviewUrl && resolvedPreviewUrl !== promptVideoUrl.trim()
-                        ? `Link direto detectado: ${resolvedPreviewUrl}`
+                        ? 'Verifique se o link aponta para um vídeo público (.mp4).'
                         : 'É exatamente assim que o vídeo ficará rodando dentro do card para todos os usuários.'}
                     </div>
                   </div>
                 </div>
               )}
             </div>
+            ) : (
+            /* Upload ou URL da Imagem de Referência */
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                  Imagem de Referência *
+                </label>
+                <div className="flex rounded-lg border border-white/10 bg-black/50 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPromptRefImageMode('upload')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      promptRefImageMode === 'upload'
+                        ? 'bg-[var(--mvz-gold)] text-black font-bold'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    Subir Imagem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptRefImageMode('url')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      promptRefImageMode === 'url'
+                        ? 'bg-[var(--mvz-gold)] text-black font-bold'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    Colar URL
+                  </button>
+                </div>
+              </div>
+
+              {promptRefImageMode === 'upload' ? (
+                <div
+                  onClick={() => promptRefImageInputRef.current?.click()}
+                  className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/15 bg-black/40 p-4 text-center transition hover:border-[var(--mvz-gold)]/55"
+                >
+                  <input
+                    ref={promptRefImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePromptRefImageFile(f);
+                    }}
+                  />
+                  {promptMediaUploading ? (
+                    <div className="flex items-center gap-2 text-xs font-bold text-[var(--mvz-gold-light)]">
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>Enviando imagem de referência...</span>
+                    </div>
+                  ) : promptRefImageUrl ? (
+                    <div className="flex items-center gap-3">
+                      <SafeCatalogImage
+                        src={promptRefImageUrl}
+                        alt="Prévia referência"
+                        maxSide={240}
+                        eager
+                        className="h-20 w-16 rounded-xl border border-white/15 object-cover"
+                      />
+                      <div className="text-left">
+                        <div className="text-xs font-bold text-emerald-300">Imagem carregada!</div>
+                        <div className="text-[11px] text-white/60">Clique para trocar a foto</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <Upload size={22} className="text-[var(--mvz-gold)]" />
+                      <span className="mt-1.5 text-xs font-bold text-white">
+                        Clique para selecionar foto/referência do dispositivo
+                      </span>
+                      <span className="mt-0.5 text-[10.5px] text-[var(--mvz-dim)]">
+                        JPG, PNG ou WebP • Fica disponível na Biblioteca para todos baixarem
+                      </span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="relative flex items-center">
+                    <Link2 size={15} className="pointer-events-none absolute left-3.5 text-white/40" />
+                    <input
+                      type="text"
+                      value={promptRefImageUrl}
+                      onChange={(e) => setPromptRefImageUrl(e.target.value)}
+                      placeholder="https://i.imgur.com/... ou link direto da imagem"
+                      className="mvz-input h-11 w-full pl-10 pr-3.5 text-sm text-white"
+                    />
+                  </div>
+                  {promptRefImageUrl.trim() && (
+                    <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-black/50 p-2.5">
+                      <SafeCatalogImage
+                        src={promptRefImageUrl.trim()}
+                        alt="Prévia referência"
+                        maxSide={220}
+                        eager
+                        className="h-14 w-12 rounded-lg object-cover"
+                      />
+                      <span className="text-xs text-white/75">Prévia da imagem de referência</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-white/80">
+                <input
+                  type="checkbox"
+                  checked={promptAsReference}
+                  onChange={(e) => setPromptAsReference(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--mvz-gold)]"
+                />
+                <span>Liberar botão de <strong>Baixar Imagem de Referência</strong> no card</span>
+              </label>
+            </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                  Nome do Prompt *
+                  {promptItemKind === 'image' ? 'Nome da Referência *' : 'Nome do Prompt *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={promptTitle}
                   onChange={(e) => setPromptTitle(e.target.value)}
-                  placeholder="Ex: Transição Mão na Câmera Look Viral"
+                  placeholder={promptItemKind === 'image' ? 'Ex: Influenciadora Espelho Clean #04' : 'Ex: Transição Mão na Câmera Look Viral'}
                   className="mvz-input h-11 w-full px-3.5 text-sm text-white"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                  Categoria
-                </label>
-                <select
-                  value={promptCategory}
-                  onChange={(e) => setPromptCategory(e.target.value)}
-                  className="mvz-input h-11 w-full px-3 text-sm text-white"
-                >
-                  {PROMPT_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                    Filtro / Categoria
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineNewPromptFilter((v) => !v)}
+                    className="text-[10.5px] font-bold text-[var(--mvz-gold-light)] hover:underline"
+                  >
+                    {showInlineNewPromptFilter ? 'Usar existente' : '+ Novo filtro'}
+                  </button>
+                </div>
+                {showInlineNewPromptFilter ? (
+                  <input
+                    type="text"
+                    value={promptCustomCatInput}
+                    onChange={(e) => setPromptCustomCatInput(e.target.value)}
+                    placeholder="Ex: POV 1.0"
+                    className="mvz-input h-11 w-full px-3 text-sm text-white"
+                  />
+                ) : (
+                  <select
+                    value={promptCategory}
+                    onChange={(e) => setPromptCategory(e.target.value)}
+                    className="mvz-input h-11 w-full px-3 text-sm text-white"
+                  >
+                    {promptCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
             <div>
               <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-white/75">
-                Prompt (para o usuário copiar) *
+                {promptItemKind === 'image' ? (
+                  <>
+                    Prompt / Instrução <span className="font-normal text-white/40">(opcional para imagem de referência)</span>
+                  </>
+                ) : (
+                  'Prompt (para o usuário copiar) *'
+                )}
               </label>
               <div className="relative">
                 <FileText size={15} className="pointer-events-none absolute left-3.5 top-3.5 text-white/40" />
                 <textarea
-                  rows={4}
-                  required
+                  rows={promptItemKind === 'image' ? 2 : 4}
+                  required={promptItemKind === 'video'}
                   value={promptText}
                   onChange={(e) => setPromptText(e.target.value)}
-                  placeholder="Cole aqui o prompt completo que ficará no card..."
+                  placeholder={
+                    promptItemKind === 'image'
+                      ? 'Opcional: descreva ou cole um prompt associado a esta imagem...'
+                      : 'Cole aqui o prompt completo que ficará no card...'
+                  }
                   className="mvz-input mvz-scroll w-full resize-y py-3 pl-10 pr-3.5 font-mono text-xs leading-relaxed text-white"
                 />
               </div>
@@ -1235,29 +1787,115 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
 
             <button
               type="submit"
-              disabled={promptBusy}
+              disabled={promptBusy || promptMediaUploading}
               className="mvz-btn-grad flex h-12 w-full items-center justify-center gap-2 text-xs font-black uppercase tracking-wider shadow-[0_0_25px_rgba(212,175,55,0.28)] disabled:opacity-60"
             >
               {promptBusy ? (
                 <>
                   <Loader2 size={15} className="animate-spin" />
-                  <span>Publicando Prompt para Todos...</span>
+                  <span>Publicando para Todos...</span>
                 </>
               ) : (
                 <>
                   <Sparkles size={16} />
-                  <span>Publicar Prompt para Todos</span>
+                  <span>
+                    {promptItemKind === 'image'
+                      ? 'Publicar Imagem de Referência para Todos'
+                      : 'Publicar Prompt para Todos'}
+                  </span>
                 </>
               )}
             </button>
           </form>
 
-          {/* Lista de Prompts Globais Publicados */}
+          {/* Gerenciador de Filtros Globais da Biblioteca de Prompts */}
           <div className="mt-6 border-t border-white/10 pt-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
-                Prompts Publicados pelo ADM ({globalPrompts.length})
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
+                <Tag size={12} />
+                Filtros da Biblioteca ({promptCategories.length})
               </span>
+              {hiddenPromptFilters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void restoreHiddenPromptFilters()}
+                  className="text-[11px] font-semibold text-amber-300/80 underline hover:text-amber-200"
+                >
+                  Restaurar {hiddenPromptFilters.length} filtro(s) padrão
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={promptFilterInput}
+                onChange={(e) => setPromptFilterInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCreatePromptFilter();
+                  }
+                }}
+                placeholder="Criar novo filtro de prompt (ex: POV 1.0)"
+                className="mvz-input h-9 flex-1 px-3 text-xs text-white"
+              />
+              <button
+                type="button"
+                disabled={promptFilterBusy || !promptFilterInput.trim()}
+                onClick={() => void handleCreatePromptFilter()}
+                className="shrink-0 rounded-xl border border-[var(--mvz-gold)]/50 bg-[var(--mvz-gold)]/15 px-3 text-[11px] font-extrabold text-[var(--mvz-gold-light)] hover:bg-[var(--mvz-gold)] hover:text-black disabled:opacity-45"
+              >
+                + Criar Filtro
+              </button>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {promptCategories.map((cat) => (
+                <span
+                  key={cat}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/85"
+                >
+                  <span>{cat}</span>
+                  <button
+                    type="button"
+                    disabled={promptFilterBusy}
+                    onClick={() => void handleRemovePromptFilter(cat)}
+                    title={`Remover filtro ${cat}`}
+                    className="rounded-full p-0.5 text-white/45 hover:bg-red-500/20 hover:text-red-300"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Lista de Prompts & Referências Publicados / Todos */}
+          <div className="mt-6 border-t border-white/10 pt-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPromptListScope('admin')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    promptListScope === 'admin'
+                      ? 'bg-[var(--mvz-gold)] text-black'
+                      : 'bg-white/5 text-white/65 hover:text-white'
+                  }`}
+                >
+                  ADM ({globalPrompts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPromptListScope('all')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    promptListScope === 'all'
+                      ? 'bg-[var(--mvz-gold)] text-black'
+                      : 'bg-white/5 text-white/65 hover:text-white'
+                  }`}
+                >
+                  Todos ({prompts.length})
+                </button>
+              </div>
               <div className="flex items-center gap-3">
                 {hiddenBasePromptIds.length > 0 && (
                   <button
@@ -1279,27 +1917,68 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
               </div>
             </div>
 
-            {globalPrompts.length === 0 ? (
-              <div className="rounded-2xl border border-white/5 bg-black/30 px-4 py-5 text-center text-xs text-[var(--mvz-dim)]">
-                Nenhum prompt adicionado ainda. O próximo que você publicar aparecerá aqui e na Biblioteca de Prompts de todos.
+            {promptListScope === 'all' && (
+              <div className="relative mb-2.5">
+                <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                <input
+                  type="text"
+                  value={promptListSearch}
+                  onChange={(e) => setPromptListSearch(e.target.value)}
+                  placeholder="Filtrar prompts/referências para remover..."
+                  className="mvz-input h-9 w-full pl-8 pr-3 text-xs text-white"
+                />
               </div>
-            ) : (
+            )}
+
+            {(() => {
+              const sourceList = promptListScope === 'admin' ? globalPrompts : prompts;
+              const q = promptListSearch.trim().toLowerCase();
+              const visibleList =
+                promptListScope === 'all' && q
+                  ? sourceList.filter(
+                      (item) =>
+                        item.title.toLowerCase().includes(q) ||
+                        item.filterCategory.toLowerCase().includes(q) ||
+                        item.prompt.toLowerCase().includes(q)
+                    )
+                  : sourceList.slice(0, 50);
+
+              if (visibleList.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-white/5 bg-black/30 px-4 py-5 text-center text-xs text-[var(--mvz-dim)]">
+                    Nenhum item encontrado nesta lista.
+                  </div>
+                );
+              }
+              return (
               <div className="mvz-scroll max-h-[240px] space-y-2.5 overflow-y-auto pr-1">
-                {globalPrompts.map((item) => (
+                {visibleList.map((item) => (
                   <div
                     key={item.id}
                     className="flex items-center gap-3 rounded-2xl border border-white/10 bg-black/45 p-2.5"
                   >
                     <div className="h-14 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black">
-                      <PromptVideo
-                        src={item.mediaUrl}
-                        className="h-full w-full object-cover"
-                      />
+                      {item.mediaType === 'image' ? (
+                        <SafeCatalogImage
+                          src={item.mediaUrl}
+                          alt={item.title}
+                          maxSide={180}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <PromptVideo
+                          src={item.mediaUrl}
+                          className="h-full w-full object-cover"
+                        />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-bold text-white">{item.title}</div>
                       <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--mvz-gold-light)]">
                         <span>{item.filterCategory}</span>
+                        {item.isReference && (
+                          <span className="rounded bg-white/10 px-1.5 py-0.2 text-[9px] text-white/80">Ref</span>
+                        )}
                         <span>•</span>
                         <span className="truncate text-[var(--mvz-muted)]">{item.prompt}</span>
                       </div>
@@ -1309,7 +1988,7 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                       disabled={deletingPromptId === item.id}
                       onClick={() => void handleDeleteGlobalPrompt(item.id)}
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-red-500/20 bg-red-500/10 text-red-400 transition hover:bg-red-500/25 hover:text-white disabled:opacity-50"
-                      title="Remover prompt global"
+                      title="Remover para todos os usuários"
                     >
                       {deletingPromptId === item.id ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -1320,7 +1999,8 @@ export function AdmView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
                   </div>
                 ))}
               </div>
-            )}
+              );
+            })()}
           </div>
         </section>
       </div>

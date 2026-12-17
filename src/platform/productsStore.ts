@@ -4,15 +4,18 @@ import { supabase } from '../lib/supabaseClient';
 import { buildAdminHeaders, isCurrentUserAdmin } from './adminConfig';
 import { readCatalogCache, writeCatalogCache } from './catalogIdbCache';
 
-export type ProductCategory =
-  | 'Fitness'
-  | 'Moda Praia'
-  | 'Croppeds'
-  | 'Modeladores'
-  | 'Vestidos'
-  | 'Alfaiataria'
-  | 'Plus Size'
-  | 'Externo';
+export type ProductCategory = string;
+
+export const DEFAULT_PRODUCT_CATEGORIES = [
+  'Plus Size',
+  'Fitness',
+  'Vestidos',
+  'Croppeds',
+  'Alfaiataria',
+  'Moda Praia',
+  'Modeladores',
+  'Externo',
+] as const;
 
 export type ProductCountry = 'Brasil' | 'Estados Unidos' | 'Espanha' | 'Reino Unido';
 
@@ -472,15 +475,21 @@ const STORAGE_KEY = 'orbiex_custom_products';
 const FALLBACK_STORAGE_KEY = 'orbix_custom_products';
 const GLOBAL_CACHE_KEY = 'orbiex_global_products_cache_v1';
 const GLOBAL_HIDDEN_CACHE_KEY = 'orbiex_global_hidden_base_v1';
+const GLOBAL_CUSTOM_FILTERS_KEY = 'orbiex_global_product_filters_v1';
+const GLOBAL_HIDDEN_FILTERS_KEY = 'orbiex_global_hidden_product_filters_v1';
 const EVENT_KEY = 'orbiex_products_updated';
 const PRODUCT_ROW_PREFIX = 'orbiex_product::';
 const HIDDEN_BASE_ROW_KEY = 'orbiex_catalog::hidden_base_products_v1';
+const CUSTOM_FILTERS_ROW_KEY = 'orbiex_catalog::custom_product_filters_v1';
+const HIDDEN_FILTERS_ROW_KEY = 'orbiex_catalog::hidden_product_filters_v1';
 const IDB_PRODUCTS_KEY = 'products_v1';
-const GLOBAL_PRODUCTS_TTL_MS = 120000;
+const GLOBAL_PRODUCTS_TTL_MS = 15000;
 const LOCALSTORAGE_MAX_CHARS = 1200000;
 
 let memoryGlobalProducts: WinningProduct[] | null = null;
 let memoryHiddenBaseIds: string[] | null = null;
+let memoryCustomProductFilters: string[] | null = null;
+let memoryHiddenProductFilters: string[] | null = null;
 let inflightGlobalFetch: Promise<WinningProduct[]> | null = null;
 let inflightIdbHydrate: Promise<boolean> | null = null;
 let idbHydrated = false;
@@ -644,6 +653,72 @@ function saveHiddenBaseCache(ids: string[], emitEvent = true): void {
   }
 }
 
+function getCustomProductFiltersCache(): string[] {
+  if (memoryCustomProductFilters) return memoryCustomProductFilters;
+  try {
+    const raw = localStorage.getItem(GLOBAL_CUSTOM_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      memoryCustomProductFilters = parsed.map(String).filter(Boolean);
+      return memoryCustomProductFilters;
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+function getHiddenProductFiltersCache(): string[] {
+  if (memoryHiddenProductFilters) return memoryHiddenProductFilters;
+  try {
+    const raw = localStorage.getItem(GLOBAL_HIDDEN_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      memoryHiddenProductFilters = parsed.map(String).filter(Boolean);
+      return memoryHiddenProductFilters;
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+function saveProductFilterCaches(custom: string[], hidden: string[], emitEvent = true): void {
+  memoryCustomProductFilters = Array.from(new Set((custom || []).map((s) => String(s).trim()).filter(Boolean)));
+  memoryHiddenProductFilters = Array.from(new Set((hidden || []).map((s) => String(s).trim()).filter(Boolean)));
+  try {
+    localStorage.setItem(GLOBAL_CUSTOM_FILTERS_KEY, JSON.stringify(memoryCustomProductFilters));
+    localStorage.setItem(GLOBAL_HIDDEN_FILTERS_KEY, JSON.stringify(memoryHiddenProductFilters));
+  } catch {
+    /* ignore */
+  }
+  if (emitEvent && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(EVENT_KEY));
+  }
+}
+
+export function getVisibleProductCategories(): string[] {
+  const hiddenLower = new Set(getHiddenProductFiltersCache().map((s) => s.toLowerCase()));
+  const custom = getCustomProductFiltersCache();
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (raw: string) => {
+    const clean = String(raw || '').trim();
+    const low = clean.toLowerCase();
+    if (!clean || low === 'todos' || seen.has(low) || hiddenLower.has(low)) return;
+    seen.add(low);
+    out.push(clean);
+  };
+
+  for (const cat of DEFAULT_PRODUCT_CATEGORIES) pushUnique(cat);
+  for (const cat of custom) pushUnique(cat);
+  for (const p of getAllProducts()) pushUnique(p.category);
+  return out;
+}
+
 export function getHiddenBaseProductIds(): string[] {
   return getHiddenBaseCache();
 }
@@ -698,6 +773,13 @@ export async function fetchGlobalProducts(force = false): Promise<WinningProduct
           if (Array.isArray(json.hiddenBaseIds)) {
             saveHiddenBaseCache(json.hiddenBaseIds, false);
           }
+          if (Array.isArray(json.customFilters) || Array.isArray(json.hiddenFilters)) {
+            saveProductFilterCaches(
+              Array.isArray(json.customFilters) ? json.customFilters : getCustomProductFiltersCache(),
+              Array.isArray(json.hiddenFilters) ? json.hiddenFilters : getHiddenProductFiltersCache(),
+              false
+            );
+          }
           saveGlobalCache(json.products);
           return json.products;
         }
@@ -707,7 +789,7 @@ export async function fetchGlobalProducts(force = false): Promise<WinningProduct
     }
 
     try {
-      const [{ data, error }, { data: hiddenRow }] = await Promise.all([
+      const [{ data, error }, { data: hiddenRow }, { data: customFltRow }, { data: hiddenFltRow }] = await Promise.all([
         supabase
           .from('profiles')
           .select('user_email, name, avatar_url, updated_at')
@@ -719,7 +801,31 @@ export async function fetchGlobalProducts(force = false): Promise<WinningProduct
           .select('avatar_url')
           .eq('user_email', HIDDEN_BASE_ROW_KEY)
           .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('avatar_url')
+          .eq('user_email', CUSTOM_FILTERS_ROW_KEY)
+          .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('avatar_url')
+          .eq('user_email', HIDDEN_FILTERS_ROW_KEY)
+          .maybeSingle(),
       ]);
+
+      try {
+        const parsedCF = customFltRow?.avatar_url ? JSON.parse(customFltRow.avatar_url) : null;
+        const parsedHF = hiddenFltRow?.avatar_url ? JSON.parse(hiddenFltRow.avatar_url) : null;
+        if (Array.isArray(parsedCF?.ids) || Array.isArray(parsedHF?.ids)) {
+          saveProductFilterCaches(
+            Array.isArray(parsedCF?.ids) ? parsedCF.ids : [],
+            Array.isArray(parsedHF?.ids) ? parsedHF.ids : [],
+            false
+          );
+        }
+      } catch {
+        /* ignore */
+      }
 
       if (hiddenRow?.avatar_url) {
         try {
@@ -749,6 +855,112 @@ export async function fetchGlobalProducts(force = false): Promise<WinningProduct
   });
 
   return inflightGlobalFetch;
+}
+
+export async function createGlobalProductFilter(name: string): Promise<{ ok: boolean; name?: string; error?: string }> {
+  if (!isCurrentUserAdmin()) return { ok: false, error: 'Acesso restrito ao ADM.' };
+  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 48);
+  if (!clean || clean.toLowerCase() === 'todos') {
+    return { ok: false, error: 'Informe um nome válido para o filtro.' };
+  }
+  const prevCustom = getCustomProductFiltersCache();
+  const prevHidden = getHiddenProductFiltersCache();
+  const nextHidden = prevHidden.filter((h) => h.toLowerCase() !== clean.toLowerCase());
+  const isDefault = DEFAULT_PRODUCT_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase());
+  const nextCustom =
+    !isDefault && !prevCustom.some((c) => c.toLowerCase() === clean.toLowerCase())
+      ? [...prevCustom, clean]
+      : prevCustom;
+  saveProductFilterCaches(nextCustom, nextHidden);
+
+  try {
+    const headers = await buildAdminHeaders();
+    const res = await fetch('/api/products', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'add_filter',
+        name: clean,
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      saveProductFilterCaches(json.customFilters || nextCustom, json.hiddenFilters || nextHidden);
+      return { ok: true, name: json.name || clean };
+    }
+  } catch {
+    /* fallback Supabase */
+  }
+  await Promise.all([
+    supabase.from('profiles').upsert({ user_email: CUSTOM_FILTERS_ROW_KEY, name: 'custom_product_filters', avatar_url: JSON.stringify({ ids: nextCustom, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+    supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_product_filters', avatar_url: JSON.stringify({ ids: nextHidden, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+  ]);
+  return { ok: true, name: clean };
+}
+
+export async function removeGlobalProductFilter(name: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isCurrentUserAdmin()) return { ok: false, error: 'Acesso restrito ao ADM.' };
+  const clean = name.replace(/\s+/g, ' ').trim();
+  if (!clean || clean.toLowerCase() === 'todos') {
+    return { ok: false, error: 'O filtro "Todos" não pode ser excluído.' };
+  }
+  const prevCustom = getCustomProductFiltersCache();
+  const prevHidden = getHiddenProductFiltersCache();
+  const nextCustom = prevCustom.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+  const isDefault = DEFAULT_PRODUCT_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase());
+  const nextHidden = isDefault
+    ? Array.from(new Set([...prevHidden, DEFAULT_PRODUCT_CATEGORIES.find((c) => c.toLowerCase() === clean.toLowerCase()) || clean]))
+    : prevHidden;
+  saveProductFilterCaches(nextCustom, nextHidden);
+
+  try {
+    const headers = await buildAdminHeaders();
+    const res = await fetch('/api/products', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'remove_filter',
+        name: clean,
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      saveProductFilterCaches(json.customFilters || nextCustom, json.hiddenFilters || nextHidden);
+      return { ok: true };
+    }
+  } catch {
+    /* fallback Supabase */
+  }
+  await Promise.all([
+    supabase.from('profiles').upsert({ user_email: CUSTOM_FILTERS_ROW_KEY, name: 'custom_product_filters', avatar_url: JSON.stringify({ ids: nextCustom, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+    supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_product_filters', avatar_url: JSON.stringify({ ids: nextHidden, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+  ]);
+  return { ok: true };
+}
+
+export async function restoreHiddenProductFilters(): Promise<{ ok: boolean }> {
+  if (!isCurrentUserAdmin()) return { ok: false };
+  const custom = getCustomProductFiltersCache();
+  saveProductFilterCaches(custom, []);
+  try {
+    const headers = await buildAdminHeaders();
+    await fetch('/api/products', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'restore_filters',
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+  } catch {
+    await supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_product_filters', avatar_url: JSON.stringify({ ids: [], updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' });
+  }
+  return { ok: true };
 }
 
 export async function publishGlobalProduct(input: {
@@ -833,6 +1045,13 @@ export async function publishGlobalProduct(input: {
     });
     const json = await res.json().catch(() => null);
     if (res.ok && json?.success && json.product) {
+      if (Array.isArray(json.customFilters) || Array.isArray(json.hiddenFilters)) {
+        saveProductFilterCaches(
+          json.customFilters || getCustomProductFiltersCache(),
+          json.hiddenFilters || getHiddenProductFiltersCache(),
+          false
+        );
+      }
       saveGlobalCache([json.product, ...getGlobalCache().filter((p) => p.id !== json.product.id)]);
       return { ok: true, product: json.product };
     }
@@ -856,6 +1075,7 @@ export async function publishGlobalProduct(input: {
     if (error) {
       return { ok: false, error: error.message };
     }
+    await createGlobalProductFilter(category);
     saveGlobalCache([payloadProduct, ...getGlobalCache().filter((p) => p.id !== payloadProduct.id)]);
     return { ok: true, product: payloadProduct };
   } catch (err) {
@@ -1069,12 +1289,18 @@ export function useProducts() {
   const [products, setProducts] = useState<WinningProduct[]>(() => getAllProducts());
   const [globalProducts, setGlobalProducts] = useState<WinningProduct[]>(() => getGlobalCache());
   const [hiddenBaseIds, setHiddenBaseIds] = useState<string[]>(() => getHiddenBaseCache());
+  const [categories, setCategories] = useState<string[]>(() => getVisibleProductCategories());
+  const [customFilters, setCustomFilters] = useState<string[]>(() => getCustomProductFiltersCache());
+  const [hiddenFilters, setHiddenFilters] = useState<string[]>(() => getHiddenProductFiltersCache());
   const [loadingGlobal, setLoadingGlobal] = useState<boolean>(false);
 
   const refresh = useCallback(() => {
     setProducts(getAllProducts());
     setGlobalProducts(getGlobalCache());
     setHiddenBaseIds(getHiddenBaseCache());
+    setCategories(getVisibleProductCategories());
+    setCustomFilters(getCustomProductFiltersCache());
+    setHiddenFilters(getHiddenProductFiltersCache());
   }, []);
 
   const refreshGlobal = useCallback(async (force = false) => {
@@ -1111,6 +1337,9 @@ export function useProducts() {
     products,
     globalProducts,
     hiddenBaseIds,
+    categories,
+    customFilters,
+    hiddenFilters,
     loadingGlobal,
     refresh,
     refreshGlobal,
@@ -1119,6 +1348,9 @@ export function useProducts() {
     publishGlobalProduct,
     removeGlobalProduct,
     restoreHiddenBaseProducts,
+    createGlobalProductFilter,
+    removeGlobalProductFilter,
+    restoreHiddenProductFilters,
   };
 }
 

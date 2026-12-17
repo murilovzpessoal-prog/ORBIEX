@@ -3,6 +3,7 @@ import { PROMPT_CARDS, type PromptCard } from './promptCards';
 import { supabase } from '../lib/supabaseClient';
 import { buildAdminHeaders, isCurrentUserAdmin } from './adminConfig';
 import { readCatalogCache, writeCatalogCache } from './catalogIdbCache';
+import { compressImageFile } from './imageMemory';
 
 export interface AdminPromptCard extends PromptCard {
   isGlobalAdmin?: boolean;
@@ -37,10 +38,10 @@ function normPromptFilterText(s: string): string {
     .trim();
 }
 
-/** Resolve um termo falado (ex.: "vai no filtro POV", "filtro de Cabide", "Mirror No Face") para a categoria exata da Biblioteca de Prompts. */
+/** Resolve um termo falado (ex.: "vai no filtro POV 1.0", "filtro de Cabide", "Mirror No Face") para a categoria exata da Biblioteca de Prompts. */
 export function resolvePromptFilterCategory(
   raw: string,
-  opts?: { allowShortStandalones?: boolean; currentIsPrompts?: boolean }
+  opts?: { allowShortStandalones?: boolean; currentIsPrompts?: boolean; categories?: string[] }
 ): string | null {
   const n = normPromptFilterText(raw);
   if (!n) return null;
@@ -51,6 +52,33 @@ export function resolvePromptFilterCategory(
     .replace(/\s+/g, ' ')
     .trim();
   const q = stripped || n;
+
+  // 1) Verifica filtros visíveis dinâmicos/personalizados (ex.: "POV 1.0") do maior para o menor
+  //    antes dos aliases curtos ("POV"), garantindo que nomes compostos personalizados tenham prioridade.
+  const restrictedStandalone = new Set(['ambientes', 'trocas', 'plus size', 'imagens', 'todos', 'youtube']);
+  const candidateCategories = (opts?.categories ?? getVisiblePromptCategories())
+    .map((cat) => ({ raw: cat, norm: normPromptFilterText(cat) }))
+    .filter((entry) => entry.norm.length > 0)
+    .sort((a, b) => b.norm.length - a.norm.length);
+
+  for (const entry of candidateCategories) {
+    const canMatchStandalone =
+      hasFilterWord ||
+      opts?.currentIsPrompts ||
+      (opts?.allowShortStandalones !== false && !restrictedStandalone.has(entry.norm));
+    if (!canMatchStandalone) continue;
+
+    const escaped = entry.norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const boundaryRx = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`);
+    if (
+      q === entry.norm ||
+      n === entry.norm ||
+      ((hasFilterWord || opts?.currentIsPrompts || entry.norm.includes(' ')) &&
+        (boundaryRx.test(q) || boundaryRx.test(n)))
+    ) {
+      return entry.raw;
+    }
+  }
 
   const directAliases: Array<[RegExp, string, boolean]> = [
     [/\bmirror no face\b|\bespelho sem rosto\b/, 'Mirror No Face', true],
@@ -83,16 +111,22 @@ export function resolvePromptFilterCategory(
 
 const GLOBAL_CACHE_KEY = 'orbiex_global_prompts_cache_v1';
 const GLOBAL_HIDDEN_CACHE_KEY = 'orbiex_global_hidden_prompts_v1';
+const GLOBAL_CUSTOM_FILTERS_KEY = 'orbiex_global_prompt_filters_v1';
+const GLOBAL_HIDDEN_FILTERS_KEY = 'orbiex_global_hidden_prompt_filters_v1';
 const EVENT_KEY = 'orbiex_prompts_updated';
 const PROMPT_ROW_PREFIX = 'orbiex_prompt::';
 const HIDDEN_BASE_ROW_KEY = 'orbiex_catalog::hidden_base_prompts_v1';
+const CUSTOM_FILTERS_ROW_KEY = 'orbiex_catalog::custom_prompt_filters_v1';
+const HIDDEN_FILTERS_ROW_KEY = 'orbiex_catalog::hidden_prompt_filters_v1';
 const IDB_PROMPTS_KEY = 'prompts_v1';
-const GLOBAL_PROMPTS_TTL_MS = 120000;
+const GLOBAL_PROMPTS_TTL_MS = 15000;
 
 const BASE_PROMPT_IDS = new Set(PROMPT_CARDS.map((p) => p.id));
 
 let memoryGlobalPrompts: AdminPromptCard[] | null = null;
 let memoryHiddenBaseIds: string[] | null = null;
+let memoryCustomPromptFilters: string[] | null = null;
+let memoryHiddenPromptFilters: string[] | null = null;
 let inflightGlobalFetch: Promise<AdminPromptCard[]> | null = null;
 let idbHydrated = false;
 let lastGlobalFetchAt = 0;
@@ -370,6 +404,72 @@ function saveHiddenBaseCache(ids: string[], emitEvent = true): void {
   }
 }
 
+function getCustomPromptFiltersCache(): string[] {
+  if (memoryCustomPromptFilters) return memoryCustomPromptFilters;
+  try {
+    const raw = localStorage.getItem(GLOBAL_CUSTOM_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      memoryCustomPromptFilters = parsed.map(String).filter(Boolean);
+      return memoryCustomPromptFilters;
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+function getHiddenPromptFiltersCache(): string[] {
+  if (memoryHiddenPromptFilters) return memoryHiddenPromptFilters;
+  try {
+    const raw = localStorage.getItem(GLOBAL_HIDDEN_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      memoryHiddenPromptFilters = parsed.map(String).filter(Boolean);
+      return memoryHiddenPromptFilters;
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+function savePromptFilterCaches(custom: string[], hidden: string[], emitEvent = true): void {
+  memoryCustomPromptFilters = Array.from(new Set((custom || []).map((s) => String(s).trim()).filter(Boolean)));
+  memoryHiddenPromptFilters = Array.from(new Set((hidden || []).map((s) => String(s).trim()).filter(Boolean)));
+  try {
+    localStorage.setItem(GLOBAL_CUSTOM_FILTERS_KEY, JSON.stringify(memoryCustomPromptFilters));
+    localStorage.setItem(GLOBAL_HIDDEN_FILTERS_KEY, JSON.stringify(memoryHiddenPromptFilters));
+  } catch {
+    /* ignore */
+  }
+  if (emitEvent && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(EVENT_KEY));
+  }
+}
+
+export function getVisiblePromptCategories(): string[] {
+  const hiddenLower = new Set(getHiddenPromptFiltersCache().map((s) => s.toLowerCase()));
+  const custom = getCustomPromptFiltersCache();
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (raw: string) => {
+    const clean = String(raw || '').trim();
+    const low = clean.toLowerCase();
+    if (!clean || low === 'todos' || low === 'favoritos' || seen.has(low) || hiddenLower.has(low)) return;
+    seen.add(low);
+    out.push(clean);
+  };
+
+  for (const cat of PROMPT_CATEGORIES) pushUnique(cat);
+  for (const cat of custom) pushUnique(cat);
+  for (const item of getAllPrompts()) pushUnique(item.filterCategory);
+  return out;
+}
+
 export function getAllPrompts(): AdminPromptCard[] {
   const globalItems = getGlobalCache();
   const hiddenSet = new Set(getHiddenBaseCache());
@@ -419,6 +519,13 @@ export async function fetchGlobalPrompts(force = false): Promise<AdminPromptCard
           if (Array.isArray(json.hiddenBaseIds)) {
             saveHiddenBaseCache(json.hiddenBaseIds, false);
           }
+          if (Array.isArray(json.customFilters) || Array.isArray(json.hiddenFilters)) {
+            savePromptFilterCaches(
+              Array.isArray(json.customFilters) ? json.customFilters : getCustomPromptFiltersCache(),
+              Array.isArray(json.hiddenFilters) ? json.hiddenFilters : getHiddenPromptFiltersCache(),
+              false
+            );
+          }
           saveGlobalCache(json.prompts);
           return json.prompts;
         }
@@ -428,7 +535,7 @@ export async function fetchGlobalPrompts(force = false): Promise<AdminPromptCard
     }
 
     try {
-      const [{ data, error }, { data: hiddenRow }] = await Promise.all([
+      const [{ data, error }, { data: hiddenRow }, { data: customFltRow }, { data: hiddenFltRow }] = await Promise.all([
         supabase
           .from('profiles')
           .select('user_email, name, avatar_url, updated_at')
@@ -440,7 +547,31 @@ export async function fetchGlobalPrompts(force = false): Promise<AdminPromptCard
           .select('avatar_url')
           .eq('user_email', HIDDEN_BASE_ROW_KEY)
           .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('avatar_url')
+          .eq('user_email', CUSTOM_FILTERS_ROW_KEY)
+          .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('avatar_url')
+          .eq('user_email', HIDDEN_FILTERS_ROW_KEY)
+          .maybeSingle(),
       ]);
+
+      try {
+        const parsedCF = customFltRow?.avatar_url ? JSON.parse(customFltRow.avatar_url) : null;
+        const parsedHF = hiddenFltRow?.avatar_url ? JSON.parse(hiddenFltRow.avatar_url) : null;
+        if (Array.isArray(parsedCF?.ids) || Array.isArray(parsedHF?.ids)) {
+          savePromptFilterCaches(
+            Array.isArray(parsedCF?.ids) ? parsedCF.ids : [],
+            Array.isArray(parsedHF?.ids) ? parsedHF.ids : [],
+            false
+          );
+        }
+      } catch {
+        /* ignore */
+      }
 
       if (hiddenRow?.avatar_url) {
         try {
@@ -472,13 +603,206 @@ export async function fetchGlobalPrompts(force = false): Promise<AdminPromptCard
   return inflightGlobalFetch;
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(bin);
+}
+
+export async function uploadGlobalMediaFile(file: File): Promise<{ ok: boolean; mediaUrl?: string; error?: string }> {
+  if (!isCurrentUserAdmin()) {
+    return { ok: false, error: 'Apenas a conta ADM pode enviar mídias globais.' };
+  }
+  const headers = await buildAdminHeaders();
+  const isImage = file.type.startsWith('image/');
+  const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+
+  if (!isImage && !isVideo) {
+    return { ok: false, error: 'Formato não suportado. Envie imagem (JPG/PNG/WebP) ou vídeo (MP4/WebM/MOV).' };
+  }
+
+  if (isImage) {
+    try {
+      const compressed = await compressImageFile(file, 1080, 0.85);
+      const res = await fetch('/api/prompts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'upload_media',
+          dataUrl: compressed,
+          adminEmail: headers['x-orbiex-admin-email'],
+          adminSecret: headers['x-orbiex-admin-secret'],
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.mediaUrl) {
+        return { ok: true, mediaUrl: json.mediaUrl };
+      }
+      return { ok: true, mediaUrl: compressed };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Erro ao processar imagem.' };
+    }
+  }
+
+  if (file.size > 9_000_000) {
+    return {
+      ok: false,
+      error: 'Vídeo acima de 9 MB. Use um clipe menor ou cole o link do vídeo (Imgur, Dropbox ou Drive).',
+    };
+  }
+
+  const rawBuf = new Uint8Array(await file.arrayBuffer());
+  const CHUNK_SIZE = 1_200_000;
+  const totalChunks = Math.max(1, Math.ceil(rawBuf.length / CHUNK_SIZE));
+  const mediaId = `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const mimeType = file.type || 'video/mp4';
+
+  for (let i = 0; i < totalChunks; i++) {
+    const slice = rawBuf.subarray(i * CHUNK_SIZE, Math.min(rawBuf.length, (i + 1) * CHUNK_SIZE));
+    const chunkData = uint8ToBase64(slice);
+    const res = await fetch('/api/prompts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'upload_media_chunk',
+        mediaId,
+        chunkIndex: i,
+        totalChunks,
+        mimeType,
+        chunkData,
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return { ok: false, error: json?.error || 'Falha ao enviar vídeo. Tente um arquivo de até 3,5 MB ou cole o link.' };
+    }
+    if (json.mediaUrl) {
+      return { ok: true, mediaUrl: json.mediaUrl };
+    }
+  }
+
+  return { ok: false, error: 'Não foi possível concluir o envio do vídeo.' };
+}
+
+export async function createGlobalPromptFilter(name: string): Promise<{ ok: boolean; name?: string; error?: string }> {
+  if (!isCurrentUserAdmin()) return { ok: false, error: 'Acesso restrito ao ADM.' };
+  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 48);
+  if (!clean || ['todos', 'favoritos'].includes(clean.toLowerCase())) {
+    return { ok: false, error: 'Informe um nome válido para o filtro.' };
+  }
+  const prevCustom = getCustomPromptFiltersCache();
+  const prevHidden = getHiddenPromptFiltersCache();
+  const nextHidden = prevHidden.filter((h) => h.toLowerCase() !== clean.toLowerCase());
+  const isDefault = PROMPT_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase());
+  const nextCustom =
+    !isDefault && !prevCustom.some((c) => c.toLowerCase() === clean.toLowerCase())
+      ? [...prevCustom, clean]
+      : prevCustom;
+  savePromptFilterCaches(nextCustom, nextHidden);
+
+  try {
+    const headers = await buildAdminHeaders();
+    const res = await fetch('/api/prompts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'add_filter',
+        name: clean,
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      savePromptFilterCaches(json.customFilters || nextCustom, json.hiddenFilters || nextHidden);
+      return { ok: true, name: json.name || clean };
+    }
+  } catch {
+    /* fallback Supabase */
+  }
+  await Promise.all([
+    supabase.from('profiles').upsert({ user_email: CUSTOM_FILTERS_ROW_KEY, name: 'custom_prompt_filters', avatar_url: JSON.stringify({ ids: nextCustom, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+    supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_prompt_filters', avatar_url: JSON.stringify({ ids: nextHidden, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+  ]);
+  return { ok: true, name: clean };
+}
+
+export async function removeGlobalPromptFilter(name: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isCurrentUserAdmin()) return { ok: false, error: 'Acesso restrito ao ADM.' };
+  const clean = name.replace(/\s+/g, ' ').trim();
+  if (!clean || ['todos', 'favoritos'].includes(clean.toLowerCase())) {
+    return { ok: false, error: 'Este filtro não pode ser excluído.' };
+  }
+  const prevCustom = getCustomPromptFiltersCache();
+  const prevHidden = getHiddenPromptFiltersCache();
+  const nextCustom = prevCustom.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+  const isDefault = PROMPT_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase());
+  const nextHidden = isDefault
+    ? Array.from(new Set([...prevHidden, PROMPT_CATEGORIES.find((c) => c.toLowerCase() === clean.toLowerCase()) || clean]))
+    : prevHidden;
+  savePromptFilterCaches(nextCustom, nextHidden);
+
+  try {
+    const headers = await buildAdminHeaders();
+    const res = await fetch('/api/prompts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'remove_filter',
+        name: clean,
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      savePromptFilterCaches(json.customFilters || nextCustom, json.hiddenFilters || nextHidden);
+      return { ok: true };
+    }
+  } catch {
+    /* fallback Supabase */
+  }
+  await Promise.all([
+    supabase.from('profiles').upsert({ user_email: CUSTOM_FILTERS_ROW_KEY, name: 'custom_prompt_filters', avatar_url: JSON.stringify({ ids: nextCustom, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+    supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_prompt_filters', avatar_url: JSON.stringify({ ids: nextHidden, updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' }),
+  ]);
+  return { ok: true };
+}
+
+export async function restoreHiddenPromptFilters(): Promise<{ ok: boolean }> {
+  if (!isCurrentUserAdmin()) return { ok: false };
+  const custom = getCustomPromptFiltersCache();
+  savePromptFilterCaches(custom, []);
+  try {
+    const headers = await buildAdminHeaders();
+    await fetch('/api/prompts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'restore_filters',
+        adminEmail: headers['x-orbiex-admin-email'],
+        adminSecret: headers['x-orbiex-admin-secret'],
+      }),
+    });
+  } catch {
+    /* fallback */
+    await supabase.from('profiles').upsert({ user_email: HIDDEN_FILTERS_ROW_KEY, name: 'hidden_prompt_filters', avatar_url: JSON.stringify({ ids: [], updatedAt: Date.now() }), updated_at: new Date().toISOString() }, { onConflict: 'user_email' });
+  }
+  return { ok: true };
+}
+
 export async function publishGlobalPrompt(input: {
   title: string;
   mediaUrl: string;
-  prompt: string;
+  prompt?: string;
   filterCategory?: string;
   description?: string;
   mediaType?: 'video' | 'image';
+  isReference?: boolean;
 }): Promise<{ ok: boolean; promptCard?: AdminPromptCard; error?: string }> {
   if (!isCurrentUserAdmin()) {
     return { ok: false, error: 'Apenas a conta ADM pode publicar prompts globais.' };
@@ -486,16 +810,30 @@ export async function publishGlobalPrompt(input: {
 
   const cleanTitle = input.title.trim();
   const rawMedia = input.mediaUrl.trim();
-  const cleanPromptText = input.prompt.trim();
-  const filterCategory = input.filterCategory?.trim() || 'Animações';
   const mediaType: 'video' | 'image' = input.mediaType === 'image' ? 'image' : 'video';
+  const isReference = Boolean(input.isReference ?? (mediaType === 'image'));
+  const filterCategory =
+    input.filterCategory?.replace(/\s+/g, ' ').trim().slice(0, 48) ||
+    (isReference ? 'Imagens' : 'Animações');
+  const rawPromptText = String(input.prompt || '').trim();
+  const cleanPromptText =
+    rawPromptText || (mediaType === 'image' || isReference ? input.description?.trim() || cleanTitle || 'Imagem de referência oficial Orbiex' : '');
 
   if (!rawMedia || !cleanTitle || !cleanPromptText) {
-    return { ok: false, error: 'Preencha a URL do vídeo, o nome do prompt e o texto do prompt.' };
+    return {
+      ok: false,
+      error:
+        mediaType === 'image'
+          ? 'Envie/cole a imagem e preencha o nome do item.'
+          : 'Preencha o vídeo, o nome e o texto do prompt.',
+    };
   }
 
-  let cleanMediaUrl = normalizePromptMediaUrl(rawMedia);
-  if (mediaType === 'video') {
+  let cleanMediaUrl =
+    rawMedia.startsWith('/api/prompts?') || rawMedia.startsWith('data:')
+      ? rawMedia
+      : normalizePromptMediaUrl(rawMedia);
+  if (mediaType === 'video' && !cleanMediaUrl.startsWith('/api/prompts?') && !cleanMediaUrl.startsWith('data:video/')) {
     const resolved = await resolveRemoteVideoUrl(rawMedia);
     if (!resolved.ok) {
       return { ok: false, error: resolved.error || 'Link de vídeo inválido ou não reproduzível.' };
@@ -515,7 +853,7 @@ export async function publishGlobalPrompt(input: {
     mediaUrl: cleanMediaUrl,
     description: input.description?.trim() || '',
     prompt: cleanPromptText,
-    isReference: false,
+    isReference,
     isGlobalAdmin: true,
     createdAt: now,
   };
@@ -533,6 +871,13 @@ export async function publishGlobalPrompt(input: {
     });
     const json = await res.json().catch(() => null);
     if (res.ok && json?.success && json.prompt) {
+      if (Array.isArray(json.customFilters) || Array.isArray(json.hiddenFilters)) {
+        savePromptFilterCaches(
+          json.customFilters || getCustomPromptFiltersCache(),
+          json.hiddenFilters || getHiddenPromptFiltersCache(),
+          false
+        );
+      }
       saveGlobalCache([json.prompt, ...getGlobalCache().filter((p) => p.id !== json.prompt.id)]);
       return { ok: true, promptCard: json.prompt };
     }
@@ -556,6 +901,7 @@ export async function publishGlobalPrompt(input: {
     if (error) {
       return { ok: false, error: error.message };
     }
+    await createGlobalPromptFilter(filterCategory);
     saveGlobalCache([payloadCard, ...getGlobalCache().filter((p) => p.id !== payloadCard.id)]);
     return { ok: true, promptCard: payloadCard };
   } catch (err) {
@@ -697,12 +1043,18 @@ export function usePrompts() {
   const [prompts, setPrompts] = useState<AdminPromptCard[]>(() => getAllPrompts());
   const [globalPrompts, setGlobalPrompts] = useState<AdminPromptCard[]>(() => getGlobalCache());
   const [hiddenBaseIds, setHiddenBaseIds] = useState<string[]>(() => getHiddenBaseCache());
+  const [categories, setCategories] = useState<string[]>(() => getVisiblePromptCategories());
+  const [customFilters, setCustomFilters] = useState<string[]>(() => getCustomPromptFiltersCache());
+  const [hiddenFilters, setHiddenFilters] = useState<string[]>(() => getHiddenPromptFiltersCache());
   const [loadingGlobal, setLoadingGlobal] = useState<boolean>(false);
 
   const refresh = useCallback(() => {
     setPrompts(getAllPrompts());
     setGlobalPrompts(getGlobalCache());
     setHiddenBaseIds(getHiddenBaseCache());
+    setCategories(getVisiblePromptCategories());
+    setCustomFilters(getCustomPromptFiltersCache());
+    setHiddenFilters(getHiddenPromptFiltersCache());
   }, []);
 
   const refreshGlobal = useCallback(async (force = false) => {
@@ -739,11 +1091,18 @@ export function usePrompts() {
     prompts,
     globalPrompts,
     hiddenBaseIds,
+    categories,
+    customFilters,
+    hiddenFilters,
     loadingGlobal,
     refresh,
     refreshGlobal,
     publishGlobalPrompt,
     removeGlobalPrompt,
     restoreHiddenBasePrompts,
+    uploadGlobalMediaFile,
+    createGlobalPromptFilter,
+    removeGlobalPromptFilter,
+    restoreHiddenPromptFilters,
   };
 }

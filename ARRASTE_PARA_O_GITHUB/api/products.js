@@ -4,10 +4,66 @@
  * POST   /api/products                -> publica novo produto global (apenas ADM)
  * DELETE /api/products?id=prod_...    -> remove um produto global (apenas ADM)
  */
-const { supabase, setCorsHeaders, verifyAdminRequest } = require('./_supabase-admin.js');
+const {
+  supabase,
+  setCorsHeaders,
+  verifyAdminRequest,
+  getJsonSettingArray,
+  setJsonSettingArray,
+} = require('./_supabase-admin.js');
 
 const PRODUCT_ROW_PREFIX = 'orbiex_product::';
 const HIDDEN_BASE_ROW_KEY = 'orbiex_catalog::hidden_base_products_v1';
+const CUSTOM_PRODUCT_FILTERS_KEY = 'orbiex_catalog::custom_product_filters_v1';
+const HIDDEN_PRODUCT_FILTERS_KEY = 'orbiex_catalog::hidden_product_filters_v1';
+const DEFAULT_PRODUCT_CATEGORIES = [
+  'Plus Size',
+  'Fitness',
+  'Vestidos',
+  'Croppeds',
+  'Alfaiataria',
+  'Moda Praia',
+  'Modeladores',
+  'Externo',
+];
+
+function normalizeProductFilterName(raw) {
+  return String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+}
+
+function isProtectedProductFilter(name) {
+  return String(name || '').trim().toLowerCase() === 'todos';
+}
+
+async function ensureCustomProductFilterSaved(filterName) {
+  const clean = normalizeProductFilterName(filterName);
+  if (!clean || isProtectedProductFilter(clean)) {
+    const [customFilters, hiddenFilters] = await Promise.all([
+      getJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY),
+      getJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY),
+    ]);
+    return { ok: true, customFilters, hiddenFilters };
+  }
+  const isDefault = DEFAULT_PRODUCT_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase());
+  const [curCustom, curHidden] = await Promise.all([
+    getJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY),
+    getJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY),
+  ]);
+  let nextCustom = curCustom;
+  const nextHidden = curHidden.filter((h) => h.toLowerCase() !== clean.toLowerCase());
+  if (!isDefault && !curCustom.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+    nextCustom = [...curCustom, clean];
+  }
+  const ops = [];
+  if (nextCustom !== curCustom) {
+    ops.push(setJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY, 'custom_product_filters', nextCustom));
+  }
+  if (nextHidden.length !== curHidden.length) {
+    ops.push(setJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY, 'hidden_product_filters', nextHidden));
+  }
+  if (ops.length > 0) await Promise.all(ops);
+  return { ok: true, customFilters: nextCustom, hiddenFilters: nextHidden };
+}
 
 async function getHiddenBaseIds() {
   try {
@@ -155,10 +211,7 @@ module.exports = async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      if (!req.query?.t) {
-        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=20, stale-while-revalidate=60');
-      }
-      const [{ data, error }, hiddenBaseIds] = await Promise.all([
+      const [{ data, error }, hiddenBaseIds, savedCustomFilters, hiddenFilters] = await Promise.all([
         supabase
           .from('profiles')
           .select('user_email, name, avatar_url, updated_at')
@@ -166,6 +219,8 @@ module.exports = async function handler(req, res) {
           .order('updated_at', { ascending: false })
           .limit(200),
         getHiddenBaseIds(),
+        getJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY),
+        getJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY),
       ]);
 
       if (error) {
@@ -177,7 +232,25 @@ module.exports = async function handler(req, res) {
         .filter(Boolean)
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-      return res.status(200).json({ success: true, products, hiddenBaseIds });
+      const defaultLower = new Set(DEFAULT_PRODUCT_CATEGORIES.map((c) => c.toLowerCase()));
+      const hiddenSet = new Set(hiddenFilters.map((h) => h.toLowerCase()));
+      const customFilters = [...savedCustomFilters];
+      const customLower = new Set(customFilters.map((c) => c.toLowerCase()));
+      for (const p of products) {
+        const cat = normalizeProductFilterName(p.category);
+        if (cat && !isProtectedProductFilter(cat) && !defaultLower.has(cat.toLowerCase()) && !customLower.has(cat.toLowerCase()) && !hiddenSet.has(cat.toLowerCase())) {
+          customLower.add(cat.toLowerCase());
+          customFilters.push(cat);
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        products,
+        hiddenBaseIds,
+        customFilters,
+        hiddenFilters,
+      });
     }
 
     const auth = await verifyAdminRequest(req);
@@ -200,6 +273,51 @@ module.exports = async function handler(req, res) {
       const saved = await setHiddenBaseIds(next);
       if (!saved.ok) return res.status(500).json({ success: false, error: saved.error });
       return res.status(200).json({ success: true, hiddenBaseIds: saved.hiddenBaseIds });
+    }
+
+    if (req.method === 'POST' && req.body?.action === 'add_filter') {
+      const cleanName = normalizeProductFilterName(req.body?.name);
+      if (!cleanName || isProtectedProductFilter(cleanName)) {
+        return res.status(400).json({ success: false, error: 'Informe um nome válido para o novo filtro de produtos.' });
+      }
+      const saved = await ensureCustomProductFilterSaved(cleanName);
+      return res.status(200).json({
+        success: true,
+        name: cleanName,
+        customFilters: saved.customFilters,
+        hiddenFilters: saved.hiddenFilters,
+      });
+    }
+
+    if (req.method === 'POST' && req.body?.action === 'remove_filter') {
+      const cleanName = normalizeProductFilterName(req.body?.name);
+      if (!cleanName || isProtectedProductFilter(cleanName)) {
+        return res.status(400).json({ success: false, error: 'O filtro "Todos" não pode ser removido.' });
+      }
+      const [curCustom, curHidden] = await Promise.all([
+        getJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY),
+        getJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY),
+      ]);
+      const nextCustom = curCustom.filter((c) => c.toLowerCase() !== cleanName.toLowerCase());
+      const isDefault = DEFAULT_PRODUCT_CATEGORIES.some((c) => c.toLowerCase() === cleanName.toLowerCase());
+      const nextHidden = isDefault
+        ? Array.from(new Set([...curHidden, DEFAULT_PRODUCT_CATEGORIES.find((c) => c.toLowerCase() === cleanName.toLowerCase()) || cleanName]))
+        : curHidden;
+      await Promise.all([
+        setJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY, 'custom_product_filters', nextCustom),
+        setJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY, 'hidden_product_filters', nextHidden),
+      ]);
+      return res.status(200).json({
+        success: true,
+        customFilters: nextCustom,
+        hiddenFilters: nextHidden,
+      });
+    }
+
+    if (req.method === 'POST' && req.body?.action === 'restore_filters') {
+      await setJsonSettingArray(HIDDEN_PRODUCT_FILTERS_KEY, 'hidden_product_filters', []);
+      const customFilters = await getJsonSettingArray(CUSTOM_PRODUCT_FILTERS_KEY);
+      return res.status(200).json({ success: true, customFilters, hiddenFilters: [] });
     }
 
     if (req.method === 'POST') {
@@ -260,21 +378,29 @@ module.exports = async function handler(req, res) {
         deleted: false,
       };
 
-      const { error } = await supabase.from('profiles').upsert(
-        {
-          user_email: `${PRODUCT_ROW_PREFIX}${id}`,
-          name: category,
-          avatar_url: JSON.stringify(product),
-          updated_at: new Date(now).toISOString(),
-        },
-        { onConflict: 'user_email' }
-      );
+      const [{ error }, filterSync] = await Promise.all([
+        supabase.from('profiles').upsert(
+          {
+            user_email: `${PRODUCT_ROW_PREFIX}${id}`,
+            name: category,
+            avatar_url: JSON.stringify(product),
+            updated_at: new Date(now).toISOString(),
+          },
+          { onConflict: 'user_email' }
+        ),
+        ensureCustomProductFilterSaved(category),
+      ]);
 
       if (error) {
         return res.status(500).json({ success: false, error: error.message });
       }
 
-      return res.status(200).json({ success: true, product });
+      return res.status(200).json({
+        success: true,
+        product,
+        customFilters: filterSync.customFilters,
+        hiddenFilters: filterSync.hiddenFilters,
+      });
     }
 
     return res.status(405).json({ success: false, error: 'Method not allowed' });

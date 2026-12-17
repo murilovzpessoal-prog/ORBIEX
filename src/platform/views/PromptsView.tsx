@@ -26,43 +26,9 @@ import { isCurrentUserAdmin } from '../adminConfig';
 import { copyText as copyToClipboard } from '../clipboard';
 import { saveDataUrlToVault } from '../localMediaVault';
 
-export type PromptCategoryFilter =
-  | 'Todos'
-  | 'Animações'
-  | 'Imagens'
-  | 'Ambientes'
-  | 'Trocas'
-  | 'Influenciadoras'
-  | 'YouTube Create'
-  | 'POV'
-  | 'Cabide'
-  | 'Boomerang'
-  | 'Plus Size'
-  | 'One Prompt'
-  | 'Mirror No Face'
-  | 'No Face'
-  | 'Favoritos';
+export type PromptCategoryFilter = string;
 
-const ROW_1_FILTERS = [
-  'Todos',
-  'Animações',
-  'Imagens',
-  'Ambientes',
-  'Trocas',
-  'Influenciadoras',
-  'YouTube Create',
-  'POV',
-  'Cabide',
-  'Boomerang',
-] as const;
-
-const ROW_2_FILTERS = [
-  'Plus Size',
-  'One Prompt',
-  'Mirror No Face',
-  'No Face',
-  'Favoritos',
-] as const;
+const DEFAULT_ROW_1_COUNT = 9;
 
 /** Helper que identifica se o card é uma imagem de referência para download */
 function isDownloadableReference(item: PromptCard): boolean {
@@ -94,8 +60,17 @@ export function PromptsView({
   onUse: (text: string) => void;
   isActive?: boolean;
 }) {
-  const { prompts, removeGlobalPrompt } = usePrompts();
+  const { prompts, categories, removeGlobalPrompt, refreshGlobal } = usePrompts();
   const isAdmin = isCurrentUserAdmin();
+
+  const row1Filters = useMemo(
+    () => ['Todos', ...categories.slice(0, DEFAULT_ROW_1_COUNT)],
+    [categories]
+  );
+  const row2Filters = useMemo(
+    () => [...categories.slice(DEFAULT_ROW_1_COUNT), 'Favoritos'],
+    [categories]
+  );
   const [activeFilter, setActiveFilter] = useState<PromptCategoryFilter>('Todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(24);
@@ -123,15 +98,19 @@ export function PromptsView({
   useEffect(() => {
     const onSelectFilter = (ev: Event) => {
       const cat = (ev as CustomEvent<{ category?: string }>).detail?.category;
-      if (cat && ([...ROW_1_FILTERS, ...ROW_2_FILTERS] as readonly string[]).includes(cat)) {
-        setActiveFilter(cat as PromptCategoryFilter);
+      const validFilters = ['Todos', ...categories, 'Favoritos'];
+      const match = validFilters.find(
+        (item) => item.toLowerCase() === String(cat || '').trim().toLowerCase()
+      );
+      if (match) {
+        setActiveFilter(match as PromptCategoryFilter);
         const sec = document.getElementById('prompts-filters-section');
         sec?.scrollIntoView({ behavior: 'instant', block: 'start' });
       }
     };
     window.addEventListener('orbiex:select-prompt-filter', onSelectFilter);
     return () => window.removeEventListener('orbiex:select-prompt-filter', onSelectFilter);
-  }, []);
+  }, [categories]);
 
   const handleDeletePrompt = async (id: string, title: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -161,6 +140,24 @@ export function PromptsView({
       };
     }
   }, [isActive, activeModalPrompt]);
+
+  // Sincroniza prompts e filtros globais ao abrir a aba
+  useEffect(() => {
+    if (isActive) {
+      void refreshGlobal(false);
+    }
+  }, [isActive, refreshGlobal]);
+
+  // Se o ADM excluir o filtro ativo, volta para "Todos"
+  useEffect(() => {
+    if (
+      activeFilter !== 'Todos' &&
+      activeFilter !== 'Favoritos' &&
+      !categories.some((c) => c.toLowerCase() === activeFilter.toLowerCase())
+    ) {
+      setActiveFilter('Todos');
+    }
+  }, [activeFilter, categories]);
 
   // Reset pagination when filter or search changes
   useEffect(() => {
@@ -253,7 +250,7 @@ export function PromptsView({
       } else if (activeFilter === 'Favoritos') {
         matchesCategory = favorites.includes(item.id);
       } else {
-        matchesCategory = item.filterCategory === activeFilter;
+        matchesCategory = item.filterCategory.toLowerCase() === activeFilter.toLowerCase();
       }
 
       // Search match
@@ -275,16 +272,16 @@ export function PromptsView({
   // Compute category card counts de forma exata por seção
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { Todos: prompts.length };
-    [...ROW_1_FILTERS, ...ROW_2_FILTERS].forEach((cat) => {
+    [...row1Filters, ...row2Filters].forEach((cat) => {
       if (cat === 'Todos') return;
       if (cat === 'Favoritos') {
         counts[cat] = favorites.length;
       } else {
-        counts[cat] = prompts.filter((c) => c.filterCategory === cat).length;
+        counts[cat] = prompts.filter((c) => c.filterCategory.toLowerCase() === cat.toLowerCase()).length;
       }
     });
     return counts;
-  }, [prompts, favorites]);
+  }, [prompts, favorites, row1Filters, row2Filters]);
 
   return (
     <div className="pb-16">
@@ -461,7 +458,7 @@ export function PromptsView({
       <div data-prompt-filters-bar="1" className="mb-8 space-y-3">
         {/* Linha 1 de Filtros */}
         <div className="mvz-scroll flex items-center gap-2 overflow-x-auto pb-1">
-          {ROW_1_FILTERS.map((cat) => {
+          {row1Filters.map((cat) => {
             const isActive = activeFilter === cat;
             const count = categoryCounts[cat] || 0;
             return (
@@ -495,7 +492,7 @@ export function PromptsView({
 
         {/* Linha 2 de Filtros */}
         <div className="mvz-scroll flex items-center gap-2 overflow-x-auto pb-1">
-          {ROW_2_FILTERS.map((cat) => {
+          {row2Filters.map((cat) => {
             const isActive = activeFilter === cat;
             const isFav = cat === 'Favoritos';
             const count = categoryCounts[cat] || 0;

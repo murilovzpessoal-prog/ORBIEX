@@ -76,18 +76,6 @@ function localAngleHook(p: WinningProduct, avoid: string[]): AngleHook {
 export type { ProductCategory, WinningProduct };
 export const WINNING_PRODUCTS: WinningProduct[] = BASE_WINNING_PRODUCTS;
 
-const CATEGORIES = [
-  'Todos',
-  'Plus Size',
-  'Fitness',
-  'Vestidos',
-  'Croppeds',
-  'Alfaiataria',
-  'Moda Praia',
-  'Modeladores',
-  'Externo',
-] as const;
-
 export function WinningProductsView({
   onUseInAgent,
   onNavigate,
@@ -97,10 +85,11 @@ export function WinningProductsView({
   onNavigate: (view: ViewId) => void;
   isActive?: boolean;
 }) {
-  const { products, addProduct, deleteProduct, removeGlobalProduct } = useProducts();
+  const { products, categories, addProduct, deleteProduct, removeGlobalProduct, refreshGlobal } = useProducts();
+  const visibleCategories = useMemo(() => ['Todos', ...categories], [categories]);
   const isAdmin = isCurrentUserAdmin();
   const [adminDeleteToast, setAdminDeleteToast] = useState<string | null>(null);
-  const [selectedCat, setSelectedCat] = useState<(typeof CATEGORIES)[number]>('Todos');
+  const [selectedCat, setSelectedCat] = useState<string>('Todos');
   const [selectedCountry, setSelectedCountry] = useState<'Todos' | ProductCountry>('Todos');
   const [activeModal, setActiveModal] = useState<WinningProduct | null>(null);
   const [copiedHook, setCopiedHook] = useState(false);
@@ -113,11 +102,22 @@ export function WinningProductsView({
   const [newProdCountry, setNewProdCountry] = useState<ProductCountry>('Brasil');
 
   useEffect(() => {
-    if (!isActive) {
+    if (isActive) {
+      void refreshGlobal(false);
+    } else {
       setActiveModal(null);
       setShowAddModal(false);
     }
-  }, [isActive]);
+  }, [isActive, refreshGlobal]);
+
+  useEffect(() => {
+    if (
+      selectedCat !== 'Todos' &&
+      !categories.some((c) => c.toLowerCase() === selectedCat.toLowerCase())
+    ) {
+      setSelectedCat('Todos');
+    }
+  }, [selectedCat, categories]);
 
   useEffect(() => {
     if (isActive && (activeModal || showAddModal)) {
@@ -130,7 +130,8 @@ export function WinningProductsView({
   }, [isActive, activeModal, showAddModal]);
 
   const filtered = useMemo(() => products.filter((p) => {
-    const matchesCat = selectedCat === 'Todos' || p.category === selectedCat;
+    const matchesCat =
+      selectedCat === 'Todos' || String(p.category || '').toLowerCase() === selectedCat.toLowerCase();
     const prodCountry = normalizeProductCountry(p.country);
     const matchesCountry = selectedCountry === 'Todos' || prodCountry === selectedCountry;
     return matchesCat && matchesCountry;
@@ -302,7 +303,7 @@ export function WinningProductsView({
       )}
 
       <div className="mvz-scroll mb-3 flex items-center gap-2 overflow-x-auto pb-2">
-        {CATEGORIES.map((cat) => (
+        {visibleCategories.map((cat) => (
           <button
             key={cat}
             data-product-filter={cat}
@@ -849,13 +850,11 @@ export function WinningProductsView({
                       onChange={(e) => setNewProdCat(e.target.value)}
                       className="mt-1.5 w-full rounded-xl border border-[var(--mvz-line)] bg-black/60 px-3 py-2.5 text-sm text-white focus:border-[var(--mvz-gold)] focus:outline-none"
                     >
-                      <option value="Croppeds">Croppeds / Tops</option>
-                      <option value="Vestidos">Vestidos / Looks</option>
-                      <option value="Fitness">Fitness / Treino</option>
-                      <option value="Alfaiataria">Alfaiataria / Calças</option>
-                      <option value="Modeladores">Modeladores / Cintas</option>
-                      <option value="Moda Praia">Moda Praia</option>
-                      <option value="Plus Size">Plus Size</option>
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                     </select>
                   </div>
 

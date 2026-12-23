@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { CommandPalette } from './CommandPalette';
 import { ProfileSettingsModal } from './ProfileSettingsModal';
+import { CouponsModal } from './CouponsModal';
 import { useUserProfile, getStoredProfile } from './useUserProfile';
 import { ensureAccountTracked } from './accountStorage';
 
@@ -32,7 +33,7 @@ import { AdmView } from './views/AdmView';
 import { PermissionsOnboardingModal } from './PermissionsOnboardingModal';
 import { LoginView } from './views/LoginView';
 import { VoiceMode } from './views/VoiceMode';
-import { getLoggedUserEmail, isAdminEmail } from './adminConfig';
+import { getLoggedUserEmail, isAdminEmail, isCouponsOwnerEmail } from './adminConfig';
 import { AI_AUTH_REQUIRED_EVENT, clearAiSessionTokens, refreshAiSessionIfNeeded } from './authSession';
 import { emitVoiceTurn, getVoiceHistory, onVoiceOpenRequest, type VoiceTurn } from './voiceBus';
 import { prefetchProductsCatalog } from './productsStore';
@@ -92,12 +93,18 @@ const fromHash = (): ViewId => {
 export default function PlatformApp() {
   const [userEmail, setUserEmail] = useState<string>(() => getLoggedUserEmail());
   const isAdmin = isAdminEmail(userEmail);
+  const canAccessCoupons = isCouponsOwnerEmail(userEmail);
   const [view, setView] = useState<ViewId>(fromHash);
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
   const [seed, setSeed] = useState<string>();
   const [startNew, setStartNew] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [couponsOpen, setCouponsOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    isCouponsOwnerEmail(getLoggedUserEmail()) &&
+    window.location.hash.toLowerCase().includes('cupons')
+  );
   const [authRequiredMsg, setAuthRequiredMsg] = useState<string | null>(null);
   const [voiceIdleToast, setVoiceIdleToast] = useState<string | null>(null);
 
@@ -166,6 +173,7 @@ export default function PlatformApp() {
       localStorage.setItem('orbiex_logged_out', 'true');
     } catch {}
     setSettingsOpen(false);
+    setCouponsOpen(false);
     setAuthRequiredMsg(null);
     setUserEmail('');
     setIsAuthenticated(false);
@@ -339,6 +347,11 @@ export default function PlatformApp() {
       } else {
         setShowingInstructions(false);
         setView(fromHash());
+        if (hash.includes('cupons') && isCouponsOwnerEmail(getLoggedUserEmail())) {
+          setCouponsOpen(true);
+        } else if (!isCouponsOwnerEmail(getLoggedUserEmail())) {
+          setCouponsOpen(false);
+        }
       }
     };
     window.addEventListener('hashchange', h);
@@ -391,8 +404,10 @@ export default function PlatformApp() {
         onClose={() => setMenu(false)}
         profile={profile}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenCoupons={canAccessCoupons ? () => setCouponsOpen(true) : undefined}
         onLogout={handleLogout}
         isAdmin={isAdmin}
+        isCouponsOwner={canAccessCoupons}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -519,6 +534,15 @@ export default function PlatformApp() {
         onSave={handleSaveProfile}
         onLogout={handleLogout}
       />
+
+      {canAccessCoupons && (
+        <CouponsModal
+          open={couponsOpen}
+          onClose={() => setCouponsOpen(false)}
+          profile={profile}
+          userEmail={userEmail}
+        />
+      )}
     </div>
   );
 }

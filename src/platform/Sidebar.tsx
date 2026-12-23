@@ -1,4 +1,4 @@
-import { LogOut, Settings, ShieldCheck, X } from 'lucide-react';
+import { LogOut, Settings, ShieldCheck, Ticket, X } from 'lucide-react';
 import { Fragment } from 'react';
 import { ADMIN_NAV_ITEM, NAV_FOOTER, NAV_GROUPS, type NavItem, type ViewId } from './data';
 import { Logo } from './ui';
@@ -64,8 +64,10 @@ export function Sidebar({
   onClose,
   profile,
   onOpenSettings,
+  onOpenCoupons,
   onLogout,
   isAdmin = false,
+  isCouponsOwner = false,
 }: {
   view: ViewId;
   onNavigate: (v: ViewId) => void;
@@ -74,8 +76,10 @@ export function Sidebar({
   onClose: () => void;
   profile?: UserProfile;
   onOpenSettings?: () => void;
+  onOpenCoupons?: () => void;
   onLogout?: () => void;
   isAdmin?: boolean;
+  isCouponsOwner?: boolean;
 }) {
   const go = (v: ViewId) => {
     onNavigate(v);
@@ -163,8 +167,29 @@ export function Sidebar({
           </div>
         </nav>
 
-        {/* ── Bottom User Profile Footer: limpo, com foto ou iniciais e abre o modal de configurações ── */}
-        <div className="border-t border-[var(--mvz-line)] p-3.5 mt-auto bg-[#070605] flex items-center gap-2">
+        {/* ── Bottom Footer: aba compacta Cupons perto de Configurações + Perfil ── */}
+        <div className="border-t border-[var(--mvz-line)] p-3.5 pt-2.5 mt-auto bg-[#070605] space-y-2">
+          {isCouponsOwner && onOpenCoupons && (
+            <button
+              type="button"
+              data-sidebar-coupons="1"
+              onClick={() => {
+                onOpenCoupons();
+                onClose();
+              }}
+              className="group/cup flex h-8 w-full items-center justify-between rounded-xl border border-white/10 bg-white/[0.025] px-3 text-[11.5px] font-semibold text-white/80 transition hover:border-[var(--mvz-gold)]/55 hover:bg-white/[0.05] hover:text-white"
+              title="Abrir aba de Cupons Exclusivos"
+            >
+              <span className="flex items-center gap-2">
+                <Ticket size={13} className="text-[var(--mvz-gold)] transition-transform group-hover/cup:scale-110" />
+                <span>Cupons</span>
+              </span>
+              <span className="rounded-full bg-[var(--mvz-gold)]/15 px-1.5 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider text-[var(--mvz-gold-light)]">
+                Parceiro
+              </span>
+            </button>
+          )}
+          <div className="flex items-center gap-2">
           <button
             onClick={onOpenSettings}
             className="group/user flex min-w-0 flex-1 items-center gap-3 rounded-2xl border border-[var(--mvz-line)] bg-white/[0.02] p-2.5 text-left transition-all duration-200 hover:border-[var(--mvz-gold)]/60 hover:bg-white/[0.05]"
@@ -199,6 +224,7 @@ export function Sidebar({
               <LogOut size={14} />
             </button>
           )}
+          </div>
         </div>
       </aside>
     </>

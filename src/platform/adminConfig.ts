@@ -5,6 +5,7 @@ export const COUPONS_OWNER_EMAIL = 'murilovzpessoal@gmail.com';
 export const COUPONS_ALLOWED_EMAILS = new Set([
   'murilovzpessoal@gmail.com',
   'victorgrilo30@gmail.com',
+  'pkaio428@gmail.com',
 ]);
 export const ADMIN_DEFAULT_NAME = 'Administrador Orbiex';
 export const ADMIN_STORAGE_AUTH_KEY = 'orbiex_adm_session_key';
